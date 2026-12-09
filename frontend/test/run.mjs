@@ -47,5 +47,8 @@ for (const file of files) {
   });
 }
 
-const child = spawn(process.execPath, ['--test', outDir], { stdio: 'inherit' });
+// The files are named one by one: a directory is not understood by every
+// version of the test runner, and the names are known anyway.
+const bundles = files.map((file) => join(outDir, file.replace(/\.ts$/, '.mjs')));
+const child = spawn(process.execPath, ['--test', ...bundles], { stdio: 'inherit' });
 child.on('exit', (code) => process.exit(code ?? 1));
