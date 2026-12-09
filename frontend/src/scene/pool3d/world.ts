@@ -879,6 +879,28 @@ export function loungerApproach(lounger: Lounger): Vec2 {
 /** The room between two people in the queue at the gate. */
 const QUEUE_GAP = 0.75;
 
+/**
+ * The room between two lines of that queue.
+ *
+ * A person walks between the lines, so the room has to hold two of them:
+ * one in the line and one walking past. It was 1.05 m, which is not enough
+ * for two people who keep 0.6 m of space between them, and the queue stood
+ * still for it.
+ */
+const QUEUE_LINE = 1.4;
+
+/**
+ * Where a body waits before it leaves through the gate.
+ *
+ * The gate is the throat that everybody comes in through. A body that
+ * stood on it stopped the others: they piled up in the throat, three of
+ * them under half a metre apart, and the picture showed one figure where
+ * three were going in. It waits a step to the side of the throat instead.
+ */
+export function gateSpot(world: World): Vec2 {
+  return { x: world.gate.x + 1.1, z: world.gate.z };
+}
+
 /** The point just outside the gate, in the garden. */
 export function gateOutside(world: World): Vec2 {
   return { x: world.deck.minX - 0.9, z: world.gate.z };
@@ -928,7 +950,7 @@ export function queueSpot(world: World, place: number): Vec2 {
   const along = line % 2 === 0 ? perLine - 1 - k : k;
   return {
     // The lines are far enough apart for a person to walk between them.
-    x: outside.x - line * 1.05,
+    x: outside.x - line * QUEUE_LINE,
     z: start + world.queueDir.z * QUEUE_GAP * along,
   };
 }
@@ -944,8 +966,9 @@ export function queueRoute(world: World, place: number): Vec2[] {
   const perLine = Math.max(1, Math.floor(room / QUEUE_GAP) + 1);
   const line = Math.floor(place / perLine);
   const spot = queueSpot(world, place);
-  // The strip the body walks along: beside the line it is going to stand in.
-  const stripX = outside.x - line * 1.05 - 0.5;
+  // The strip the body walks along: beside the line it is going to stand
+  // in, far enough off it that the two of them keep their distance.
+  const stripX = outside.x - line * QUEUE_LINE - 0.7;
   // The far end of the queue: the body walks past it and comes back along
   // the strip.
   const endZ = start + world.queueDir.z * (QUEUE_GAP * (perLine - 1) + 1.0);

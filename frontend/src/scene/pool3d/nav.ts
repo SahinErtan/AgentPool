@@ -237,7 +237,20 @@ export interface SteerResult {
 /** The personal space of a walker: closer than this and it waits. */
 export const PERSONAL_SPACE = 0.55;
 /** Nobody ever steps closer than this to somebody else. */
-export const MIN_DISTANCE = 0.45;
+export const MIN_DISTANCE = 0.6;
+
+/**
+ * How close a walker stays to a point that somebody else has the right of
+ * way to.
+ *
+ * The paths are planned round the obstacles, so two walkers that go round
+ * the same corner of the pool go for the same point. They arrived there
+ * together and stood on one another: where they met there was no room to
+ * push them apart, and the pair stayed merged for half a minute. One of
+ * them has the right of way to the point and the other waits at the edge
+ * of it, where the two of them read as two people.
+ */
+export const KEEP_CLEAR = 0.8;
 
 /**
  * One step of a walker towards `target`, at `speed` metres a second.
@@ -247,6 +260,9 @@ export const MIN_DISTANCE = 0.45;
  * other pass instead of standing nose to nose. When two stop in front of
  * each other, the one with the larger id gives way, so the pair never waits
  * for ever.
+ *
+ * `keepClear` is a point that somebody else has the right of way to: the
+ * walker stops at the edge of it instead of walking onto it.
  */
 export function steer(
   self: Walker,
@@ -254,6 +270,7 @@ export function steer(
   speed: number,
   dt: number,
   others: readonly Walker[],
+  keepClear?: Vec2,
 ): SteerResult {
   const dx = target.x - self.x;
   const dz = target.z - self.z;
@@ -325,6 +342,16 @@ export function steer(
   }
   let x = self.x + ux * step;
   let z = self.z + uz * step;
+  // A point that somebody else has the right of way to is not walked onto:
+  // the step stops at the edge of it. Without this two walkers that go for
+  // the same corner arrive together, and there is no room where they meet
+  // to push them apart.
+  if (keepClear) {
+    const stopped = stopShortOf(self, { x, z }, keepClear);
+    x = stopped.x;
+    z = stopped.z;
+    step = Math.hypot(x - self.x, z - self.z);
+  }
   // Two that already stand inside each other's space (they came in at the
   // same spot, or one was put there) are pushed apart. Without this they
   // stayed one inside the other for ever, since no step may bring them
@@ -354,6 +381,24 @@ export function steer(
     covered: step,
     heading: Math.atan2(ux, uz),
   };
+}
+
+/**
+ * The place a walker stops at when the point it walks to belongs to
+ * somebody else.
+ *
+ * The step is shortened along the way the walker came, so that it waits at
+ * the edge of the point instead of walking onto it. A walker that is
+ * already too close stays where it is: it cannot be pushed back without
+ * pushing it into the water.
+ */
+function stopShortOf(self: Vec2, to: Vec2, point: Vec2): Vec2 {
+  for (const t of [1, 0.8, 0.6, 0.4, 0.2]) {
+    const x = self.x + (to.x - self.x) * t;
+    const z = self.z + (to.z - self.z) * t;
+    if (Math.hypot(x - point.x, z - point.z) >= KEEP_CLEAR) return { x, z };
+  }
+  return { x: self.x, z: self.z };
 }
 
 function hashId(id: string): number {

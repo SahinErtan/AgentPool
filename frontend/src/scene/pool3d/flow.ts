@@ -15,7 +15,7 @@ import type { AgentPresentation } from '../../net/types';
 import type { SwimStyle } from '../characters/spec';
 import type { ActionKind } from '../motion/actions';
 import type { CharState, PropKind } from '../motion/driver';
-import { clearSegment, planPath, steer, type Walker } from './nav';
+import { clearSegment, KEEP_CLEAR, planPath, steer, type Walker } from './nav';
 import {
   ENTRY_CLEAR_M,
   chooseEntry,
@@ -44,6 +44,7 @@ import {
 import {
   floorDepthAt,
   gateOutside,
+  gateSpot,
   insideFence,
   ladderFoot,
   ladderTop,
@@ -205,6 +206,8 @@ export interface Body {
   fatigue: number;
   /** Seconds until a walker that is stopped by equipment may plan again. */
   replanIn: number;
+  /** Seconds this body has waited for a point that somebody else has. */
+  claimWait: number;
 
   // The ways into the water (Sprint 24).
   /** The number from the id: the choices of this body follow it. */
@@ -337,6 +340,7 @@ export function createBody(
     tempo: 1,
     fatigue: 0,
     replanIn: 0,
+    claimWait: 0,
   };
 }
 
@@ -424,6 +428,7 @@ function deckGoal(body: Body, world: World, ctx: FlowContext): Goal | null {
       if (body.pendingEntry === null) chooseWay(body, world, ctx);
       if (body.pendingEntry === null || body.pendingEntry === 'ladder' || body.entryAt === null) {
         // Keep the ladder it chose, so it does not dither between two.
+        // Keep the ladder it chose, so it does not dither between two.
         if (body.goal?.kind === 'ladder') return body.goal;
         return { kind: 'ladder', index: chooseLadder(world, body, body, ctx, (l) => ladderTop(l)) };
       }
@@ -507,7 +512,7 @@ function goalPoint(world: World, goal: Goal): Vec2 {
     case 'queue':
       return queueSpot(world, goal.place);
     case 'gate':
-      return world.gate;
+      return gateSpot(world);
   }
 }
 
@@ -750,6 +755,90 @@ function clearOfEquipment(world: World, fromX: number, fromZ: number, x: number,
 const LADDER_REACH = 0.6;
 
 /**
+ * How close two bodies' targets must be to be the same point.
+ *
+ * The paths are planned round the obstacles, so two bodies that walk round
+ * the same corner of the pool go for the same point exactly.
+ */
+const CLAIM_TOLERANCE = 0.3;
+
+/**
+ * How near a body must be to a point to be in the way of it.
+ *
+ * It is more than the distance a walker keeps from the point, so that the
+ * ones that wait for it stand one behind the other and not all on the same
+ * spot: the second one waits clear of the first, the third clear of the
+ * second.
+ */
+const CLAIM_NEAR = KEEP_CLEAR + 0.35;
+
+/**
+ * How long a body waits for a point that somebody else has, in seconds.
+ *
+ * After this it goes anyway: the point may never come free, and a pool
+ * where somebody waits for ever is worse than two bodies standing close.
+ */
+const CLAIM_WAIT_MAX = 8;
+
+/**
+ * The point a body is walking to now.
+ *
+ * It is the next waypoint of its path, or the top of the ladder it is
+ * waiting at: a body that holds the ladder keeps it, and the next one has
+ * to wait for it.
+ */
+function targetOf(world: World, body: Body): Vec2 | null {
+  const next = body.path[0];
+  if (next) return { x: next.x, z: next.z };
+  if (body.goal === null) return null;
+  if (body.goal.kind === 'ladder') {
+    const ladder = world.ladders[body.goal.index];
+    if (ladder) {
+      const top = ladderTop(ladder);
+      if (Math.hypot(top.x - body.x, top.z - body.z) < LADDER_REACH) return top;
+    }
+  }
+  // A body that has arrived holds the spot it stands on: the one that
+  // comes after it waits for it, instead of walking into it.
+  return { x: body.x, z: body.z };
+}
+
+/**
+ * The point that this body has to keep clear of, if any.
+ *
+ * Two things put a body in the way of another one:
+ *
+ * - The point belongs to somebody else. The paths are planned round the
+ *   obstacles, so two bodies that walk round the same corner of the pool
+ *   go for the same point. The one that is nearer it has the right of way
+ *   to it, and the other waits at the edge of it. When they are the same
+ *   near, the smaller seed goes, so the pair never waits for each other.
+ * - Somebody is on the point already and is on their way through it. They
+ *   are kept clear of, so that the walker does not walk into them.
+ */
+function claimedPoint(world: World, body: Body, target: Vec2, ctx: FlowContext): Vec2 | null {
+  const crowd = ctx.crowd?.();
+  if (!crowd) return null;
+  const mine = Math.hypot(target.x - body.x, target.z - body.z);
+  for (const other of crowd) {
+    if (other === body) continue;
+    if (other.inWater || other.seat !== null || other.climbing !== 0 || other.entry !== null) continue;
+    // Somebody on the point, or on their way through it: they are kept
+    // clear of, whether they have arrived there or not.
+    if (Math.hypot(other.x - target.x, other.z - target.z) < CLAIM_NEAR) {
+      return { x: other.x, z: other.z };
+    }
+    const theirs = targetOf(world, other);
+    if (theirs === null) continue;
+    if (Math.hypot(theirs.x - target.x, theirs.z - target.z) > CLAIM_TOLERANCE) continue;
+    const theirDist = Math.hypot(theirs.x - other.x, theirs.z - other.z);
+    if (theirDist < mine) return theirs;
+    if (theirDist === mine && other.seed < body.seed) return theirs;
+  }
+  return null;
+}
+
+/**
  * Bring a body one frame further.
  *
  * @param others The other bodies, for keeping out of each other's way.
@@ -881,7 +970,17 @@ export function stepBody(
 
   const self: Walker = { id: body.id, x: body.x, z: body.z, moving: true };
   const speed = walkSpeedOf(body);
-  const step = steer(self, next, speed, dt, others);
+  // A point that somebody else is going for is not walked onto: the walker
+  // waits at the edge of it. Two walkers that go round the same corner of
+  // the pool go for the same point, and they used to arrive there together
+  // and stand on one another for half a minute.
+  const claim = claimedPoint(world, body, next, ctx);
+  body.claimWait = claim === null ? 0 : body.claimWait + dt;
+  // A body that has waited long enough goes anyway: the point it waits for
+  // may never be free, and a pool where somebody waits for ever is worse
+  // than a pool where two of them stand close.
+  const held = claim !== null && body.claimWait < CLAIM_WAIT_MAX;
+  const step = steer(self, next, speed, dt, others, held ? claim : undefined);
   // Equipment is never walked into. A step that would is pushed out of it;
   // if no push clears it, the walker slides along the equipment, one axis at
   // a time, and only when that fails too is the step refused, the legs stop,
@@ -1998,8 +2097,9 @@ const ENTRY_WAIT_MAX = 25;
 function stepWait(body: Body, world: World, dt: number, e: EntryState, ctx: FlowContext): void {
   // The waiting spot is the one the body walked to, but it may be inside the
   // equipment it came for: the block stands in the board's own footprint.
-  // The body waits clear of it.
-  const spot = clearSpot(world, e.origin.x, e.origin.z);
+  // The body waits clear of it, and clear of the others that wait for the
+  // same way in: they all stood on one spot and read as one figure.
+  const spot = entryWaitSpot(world, body, e, ctx);
   setAt(body, spot.x, 0, spot.z);
   body.state = 'resting';
   e.t += dt;
@@ -2017,6 +2117,39 @@ function stepWait(body: Body, world: World, dt: number, e: EntryState, ctx: Flow
 /** The walk along the board, in metres a second. */
 const BOARD_WALK = 0.9;
 
+/** The room between two bodies that wait for the same way into the water. */
+const ENTRY_WAIT_GAP = 0.8;
+
+/**
+ * The spot where a body waits for its turn at a way into the water.
+ *
+ * Every body that waited for the same entry used to wait on the same
+ * spot: they stood inside one another, and the picture showed one figure
+ * with two heads. They wait in a line along the wall instead, and each one
+ * takes the first place in that line that nobody stands on: the queue
+ * moves forward as the one in front gets its turn.
+ */
+function entryWaitSpot(world: World, body: Body, e: EntryState, ctx: FlowContext): Vec2 {
+  const crowd = ctx.crowd?.();
+  // The line of them runs away from the middle of the pool, where there is
+  // room for it.
+  const away = e.origin.x > (world.pool.minX + world.pool.maxX) / 2 ? 1 : -1;
+  for (let place = 0; place < 12; place += 1) {
+    const spot = clearSpot(world, e.origin.x + away * ENTRY_WAIT_GAP * place, e.origin.z);
+    if (!crowd) return spot;
+    let taken = false;
+    for (const other of crowd) {
+      if (other === body) continue;
+      if (Math.hypot(other.x - spot.x, other.z - spot.z) < ENTRY_WAIT_GAP) {
+        taken = true;
+        break;
+      }
+    }
+    if (!taken) return spot;
+  }
+  return clearSpot(world, e.origin.x, e.origin.z);
+}
+
 /**
  * The water slide: up the stairs, down the chute and into the pool.
  *
@@ -2028,9 +2161,11 @@ function stepSlide(body: Body, world: World, dt: number, e: EntryState, ctx: Flo
   const table = slideTable(world);
   switch (e.phase) {
     case 'wait': {
-      // One rider at a time: wait at the foot until the chute is free.
+      // One rider at a time: wait at the foot until the chute is free. The
+      // ones that wait stand one behind the other, not on the same spot.
       const busy = ctx.entries?.busy(body);
-      setAt(body, e.origin.x, 0, e.origin.z);
+      const spot = entryWaitSpot(world, body, e, ctx);
+      setAt(body, spot.x, 0, spot.z);
       body.state = 'resting';
       e.t += dt;
       // The chute must be free, and the water at the end of it clear (the

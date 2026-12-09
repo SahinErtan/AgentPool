@@ -14,6 +14,7 @@ import {
   entrance,
   floorDepthAt,
   gateOutside,
+  gateSpot,
   inPool,
   insideFence,
   ladderFoot,
@@ -499,7 +500,11 @@ test('a leaving agent walks to the gate and says so once', () => {
     told += 1;
   });
   assert.equal(told, 1);
-  assert.ok(Math.hypot(body.x - world.gate.x, body.z - world.gate.z) < 0.1);
+  // It waits beside the gate, not on it: the gate is the throat that
+  // everybody comes in through, and a body that stood on it stopped the
+  // others. They piled up in the throat and read as one figure.
+  assert.ok(Math.hypot(body.x - gateSpot(world).x, body.z - gateSpot(world).z) < 0.1);
+  assert.ok(Math.hypot(body.x - world.gate.x, body.z - world.gate.z) > 0.8);
 });
 
 test('a crowd going to the loungers never stands on top of each other', () => {
