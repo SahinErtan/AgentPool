@@ -44,6 +44,12 @@ class Settings:
     host: str = "127.0.0.1"
     scene: str = "pool"
     claude_dir: Path = Path.home() / ".claude"
+    #: The database OpenCode keeps its sessions in. It is the counterpart
+    #: of the folder Claude Code writes its sessions to, and it is read
+    #: only when it is there.
+    opencode_db: Path = (
+        Path.home() / ".local" / "share" / "opencode" / "opencode.db"
+    )
     state_dir: Path = Path.home() / ".local" / "state" / "agentpool"
     frontend_dist: Path = REPO_ROOT / "frontend" / "dist"
     idle_ttl_s: float = 90.0
@@ -69,6 +75,9 @@ class Settings:
             scene=os.environ.get("AGENTPOOL_SCENE", defaults.scene),
             claude_dir=Path(
                 os.environ.get("AGENTPOOL_CLAUDE_DIR", str(defaults.claude_dir))
+            ).expanduser(),
+            opencode_db=Path(
+                os.environ.get("AGENTPOOL_OPENCODE_DB", str(defaults.opencode_db))
             ).expanduser(),
             state_dir=Path(
                 os.environ.get("AGENTPOOL_STATE_DIR", str(defaults.state_dir))

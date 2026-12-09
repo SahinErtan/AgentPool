@@ -325,6 +325,7 @@ def gone_agents(
     *,
     use_cli: bool = True,
     now: Optional[float] = None,
+    harness: str = "claude-code",
 ) -> List[str]:
     """The agents that are not on the disk any more.
 
@@ -336,6 +337,10 @@ def gone_agents(
     An agent that is on its way out is left alone: the sweeper collects it.
     An MCP server is left alone too: there is no file on the disk that says
     whether it is still there.
+
+    Only the agents of the source that was read are considered: the disk
+    of Claude Code knows nothing about the agents of OpenCode, and they
+    would all be taken away by a reader that never saw them.
     """
     known = known_ids(claude_dir, use_cli=use_cli, now=now)
     if known is None:
@@ -344,6 +349,9 @@ def gone_agents(
 
     gone: List[str] = []
     for state in registry.snapshot():
+        if state.harness != harness:
+            # Another tool's agents: not this reader's business.
+            continue
         if state.kind is AgentKind.MCP:
             continue
         if state.status in (

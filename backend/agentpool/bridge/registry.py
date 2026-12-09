@@ -115,6 +115,10 @@ class AgentState:
     tokens_out: Optional[int] = None
     # The tokens the agent has used in all.
     tokens_total: Optional[int] = None
+    # The tool the agent runs on: "claude-code" or "opencode". It is set
+    # when the agent is born and never changes: the pool may show agents
+    # of several tools at once, and each of them belongs to its own.
+    harness: str = "claude-code"
     cwd: Optional[str] = None
     created_at: float = field(default_factory=time.time)
     last_event_at: float = field(default_factory=time.time)
@@ -179,6 +183,7 @@ class AgentState:
             "tokens_total": self.tokens_total,
             "session_id": self.session_id,
             "parent_id": self.parent_id,
+            "harness": self.harness,
             "tool_use_id": self.tool_use_id,
             "subagent_type": self.subagent_type,
             "tool_name": self.tool_name,
@@ -449,6 +454,7 @@ class AgentRegistry:
                 tokens_in=event.tokens_in,
                 tokens_out=event.tokens_out,
                 tokens_total=event.tokens_total,
+                harness=event.harness,
                 cwd=event.cwd,
                 created_at=now,
                 last_event_at=now,

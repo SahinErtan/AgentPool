@@ -70,6 +70,10 @@ class AgentEvent:
     # The tokens the agent has used in all.
     tokens_total: Optional[int] = None
     source: str = "hook"  # hook | reconcile | transcript
+    # The tool the agent runs on: "claude-code" or "opencode". It is a fact
+    # about the agent like the model or the folder, and it never changes
+    # for an agent: an agent belongs to the tool it was born from.
+    harness: str = "claude-code"
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @staticmethod
@@ -89,6 +93,8 @@ class SessionEvent:
     session_id: str
     detail: Optional[str] = None
     source: str = "hook"
+    # The tool the session runs on: "claude-code" or "opencode".
+    harness: str = "claude-code"
     raw: Dict[str, Any] = field(default_factory=dict)
 
     @staticmethod

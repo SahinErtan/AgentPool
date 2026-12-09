@@ -91,7 +91,11 @@ const suits = new Map<string, string>();
 export function familyColour(agent: AgentView): string | null {
   if (agent.kind === 'session') return suitOf(agent.id, 'session');
   if (agent.kind === 'subagent' && agent.parent_id) {
-    const role = agent.parent_id.startsWith('session:') ? 'session' : 'subagent';
+    // The parent of a subagent is a session when its id names one. The
+    // prefix carries the source — "session:" for Claude Code, "oc:session:"
+    // for OpenCode — so the whole prefix is looked at, not just the first
+    // word of it.
+    const role = /(?:^|:)session:[^:]+$/.test(agent.parent_id) ? 'session' : 'subagent';
     return suitOf(agent.parent_id, role);
   }
   return null;

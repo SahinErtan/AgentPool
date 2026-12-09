@@ -62,6 +62,18 @@ for a while:
 Both are configurable with `AGENTPOOL_IDLE_TTL_S` and
 `AGENTPOOL_SESSION_TTL_S`.
 
+## The end of an OpenCode session
+
+Claude Code says when a session is closed, and the character walks out
+through the gate. OpenCode does not: its sessions stay on disk and can be
+resumed later, and the process that ran them may be long gone.
+
+The pool ends an OpenCode session the way it ends a quiet one: the
+character climbs out of the water when the session goes idle, and the
+sweeper takes it away when nobody says anything for a while. The next
+prompt brings it back — the registry upserts an agent that is not there
+any more.
+
 ## The reconciler
 
 When the backend starts, it reads `~/.claude` and rebuilds the agents that are

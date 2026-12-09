@@ -3,11 +3,12 @@
 ## The seam
 
 ```
-Claude Code
-   │  HTTP hook  POST http://127.0.0.1:38000/hooks/<event>
-   ▼
+Claude Code ──hook──▶ /hooks/<event> ──┐
+                                       ├─▶ bridge/ ──▶ AgentEvent → AgentState
+OpenCode ──plugin──▶ /ingest/opencode ─┘      │
+                                              ▼
 backend/agentpool/
-   bridge/    raw hook JSON → AgentEvent → AgentState      ← scene agnostic
+   bridge/    a source's payload → AgentEvent → AgentState   ← scene agnostic
    broker.py  in-process pub/sub
    scenes/    SceneAdapter: AgentState → SceneState + placement
    ▼
@@ -16,8 +17,8 @@ backend/agentpool/
 frontend/src/scene/pool3d/                                  ← the pixels (Three.js)
 ```
 
-The **bridge** never mentions a pool, a lane, a lounger or a gate. It converts Claude Code's hook
-payloads into a stable event/snapshot schema and asks a **scene adapter** to translate agent state
+The **bridge** never mentions a pool, a lane, a lounger or a gate. It converts the payloads of a
+*source* into a stable event/snapshot schema and asks a **scene adapter** to translate agent state
 into *scene state* plus *placement*.
 
 AgentPool has one scene — the pool. A "stadium" or "office" project installs the bridge, writes its
@@ -27,6 +28,33 @@ vocabulary, and `docs/porting.md` lists the files to lift.
 
 **Placement lives on the server.** Two open browser tabs must agree on who is in which lane, so the
 backend owns the world model (slots, routes) and the frontend owns the pixels.
+
+## The sources
+
+The bridge is **scene-agnostic** and **source-agnostic**. A *source* is the tool the agents run on;
+a *scene* is the place they are drawn in. The sources are Claude Code and OpenCode, and the pool
+shows the agents of both at the same time.
+
+`bridge/adapters.py` holds the contract every source has:
+
+| What | What it is for |
+|---|---|
+| `name` | what the pool calls the source |
+| `session_agent_id` / `sub_agent_id` | how an id of that source becomes an id of the pool |
+| `normalize` | a payload in, events out — a **pure** function |
+| `reconcile` | what the source knows on disk, merged into the registry |
+
+The model in `bridge/events.py` is shared by every source, and so is the scene: a source fills the
+model, and the scene draws it. The two namespaces never meet:
+
+| | Claude Code | OpenCode |
+|---|---|---|
+| a session | `session:<id>` | `oc:session:<id>` |
+| a subagent | `sub:<id>` | `oc:sub:<id>` |
+
+Every agent carries the source it belongs to (`harness`), and the source of an agent never changes:
+an agent belongs to the tool it was born from. The reconciler of one source never takes away the
+agents of the other — a reader only knows about its own.
 
 ## Agent identity
 

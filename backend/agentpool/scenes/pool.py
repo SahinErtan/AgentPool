@@ -57,6 +57,13 @@ class PoolScene:
     # -- lifecycle ----------------------------------------------------
 
     async def on_agent_spawned(self, agent: AgentState) -> None:
+        if agent.id in self._known:
+            # The agent is already in the pool. A second spawn is not a
+            # new arrival: it is the same agent, told about again. Putting
+            # it in its place a second time would send the character back
+            # to the gate, and a swimmer would leave its lane.
+            self._dirty.add(agent.id)
+            return
         self._known.add(agent.id)
         # The pool grows before the agent is placed, so that it finds a
         # lounger of its own instead of waiting at the edge.

@@ -81,6 +81,13 @@ export interface AgentView {
   session_name?: string | null;
   /** The model the agent runs on, as the backend names it. */
   model?: string | null;
+  /**
+   * The tool the agent runs on: "claude-code" or "opencode".
+   *
+   * It is optional: a backend from before the second source does not send
+   * it, and the pool then says nothing about the tool.
+   */
+  harness?: string | null;
   /** The reasoning effort the agent works at: "medium", "high". */
   effort?: string | null;
   /** The tokens of the last turn: the context that was sent. */

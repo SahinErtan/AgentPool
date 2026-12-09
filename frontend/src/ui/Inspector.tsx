@@ -4,7 +4,7 @@ import { store } from '../state/store';
 import { useStore } from '../state/useStore';
 import { cutAtWord, plainText } from '../scene/text';
 import { agentNames, projectOf } from '../scene/names';
-import { prettyModel, prettyTokens, prettyTurn } from '../scene/model';
+import { harnessName, prettyModel, prettyTokens, prettyTurn } from '../scene/model';
 
 function formatTime(seconds: number | null): string {
   if (!seconds) return '—';
@@ -100,6 +100,10 @@ export function Inspector() {
   // The tokens of the last turn. A row that has no number in it is not
   // shown at all: an empty row says less than no row.
   const turn = prettyTurn(agent.tokens_in, agent.tokens_out);
+  // The tool the agent runs on. It is shown as a badge, not as a row: the
+  // pool is about the agent, and the tool is a fact about where it came
+  // from.
+  const harness = harnessName(agent.harness);
 
   return (
     <section
@@ -121,6 +125,11 @@ export function Inspector() {
           <p className="inspector__sub">
             {agent.kind}
             {project ? ` · ${project}` : ''}
+            {harness ? (
+              <span className={`badge badge--${agent.harness}`} title="The tool this agent runs on">
+                {harness}
+              </span>
+            ) : null}
           </p>
         </div>
         <button

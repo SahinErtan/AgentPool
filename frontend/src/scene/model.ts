@@ -35,6 +35,18 @@ export function prettyModel(model: string | null | undefined): string {
   const trimmed = model.trim();
   if (!trimmed) return '';
 
+  // A model of a provider is named "provider/id": "anthropic/claude-
+  // sonnet-4-5". The provider is not part of the name a person reads, so
+  // it is dropped — the full name stays in the title of the row.
+  //
+  // The last part is the name of the model in every convention there is:
+  // "openrouter/anthropic/claude-opus-4-5" and "meta-llama/Llama-3-8B"
+  // both end in the model itself.
+  const slash = trimmed.lastIndexOf('/');
+  if (slash > 0 && slash < trimmed.length - 1) {
+    return prettyModel(trimmed.slice(slash + 1));
+  }
+
   const claude = CLAUDE.exec(trimmed);
   if (claude) {
     const family = claude[1].charAt(0).toUpperCase() + claude[1].slice(1);
@@ -56,6 +68,22 @@ export function prettyModel(model: string | null | undefined): string {
         .join(' ');
     })
     .join(' ');
+}
+
+/**
+ * The tool an agent runs on, in words.
+ *
+ * The pool shows the agents of several tools at once, and a person wants
+ * to know which tool an agent belongs to before anything else. A harness
+ * the pool does not know keeps its own name: it is still a name.
+ */
+export function harnessName(harness: string | null | undefined): string {
+  if (!harness) return '';
+  const known: Record<string, string> = {
+    'claude-code': 'Claude Code',
+    opencode: 'OpenCode',
+  };
+  return known[harness] ?? harness;
 }
 
 /**

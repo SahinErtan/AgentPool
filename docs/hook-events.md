@@ -1,9 +1,16 @@
 # The hook events
 
-AgentPool listens to the Claude Code hook system. The hooks are registered by
-the plugin in `plugin/agentpool/hooks/hooks.json`; every event is posted to
+AgentPool listens to two sources. Claude Code comes through its hook
+system: the hooks are registered by the plugin in
+`plugin/agentpool/hooks/hooks.json`, every event is posted to
 `http://127.0.0.1:38000/hooks/<EventName>` and the payload is the standard
-hook input JSON.
+hook input JSON. OpenCode comes through its plugin
+(`plugin/opencode/agentpool.ts`), which posts to
+`http://127.0.0.1:38000/ingest/opencode`.
+
+Both are turned into the same events, and the pool shows the agents of both
+at once. The events of OpenCode are in [the OpenCode section](#the-events-of-opencode)
+below.
 
 ## What each event does
 
@@ -79,3 +86,74 @@ session, so:
 
 There is no such field in a hook payload. It only exists in the Agent SDK
 stream format, so the bridge does not use it.
+
+## The events of OpenCode
+
+OpenCode has no hooks of its own for this: it has a plugin with an event
+bus and a handful of hooks. The plugin (`plugin/opencode/agentpool.ts`)
+forwards what it sees to `http://127.0.0.1:38000/ingest/opencode`, and
+the backend turns it into the same events.
+
+The plugin **forwards, it does not interpret**. It keeps what it learned
+about a session — its folder, its title, its agent, its model — and sends
+it with every delivery, so the backend does not have to ask for it.
+
+| What the plugin sends | What the backend does |
+|---|---|
+| `event` — `session.created` | A session appears. A child session is a subagent, and it takes the lane of its parent. |
+| `event` — `session.updated` | The facts of the session change: the title, the agent, the model. The state of the session is left alone — it is not a new arrival and not a new state. |
+| `event` — `session.status` | The session starts working (`busy`) or is quiet. |
+| `event` — `session.idle` | The turn is done. The character climbs out of the pool. |
+| `event` — `session.deleted` | The session is closed. The character walks out through the gate. |
+| `event` — `permission.asked`, `question.asked` | OpenCode wants attention. The agent is marked as waiting. |
+| `event` — `message.updated` | The tokens of the turn are written down. |
+| `chat.message` | The session starts working. Its prompt is the text of the message. |
+| `tool.execute.before` | A tool is about to run. The summary says what it does. |
+| `tool.execute.after` | The tool is done. |
+
+### What OpenCode names differently
+
+| In the pool | In Claude Code | In OpenCode |
+|---|---|---|
+| the model | `model` | `model` = `{id, providerID, variant}`; the pool shows `provider/id` |
+| the effort | `effort.level` | `model.variant` — the same idea with another name |
+| the tokens of a turn | the transcript | `tokens` = `{input, output, reasoning, cache: {read, write}}` |
+| the subagent's kind | `agent_type` | `agent` — the name of the agent the subagent runs as |
+| a subagent | the `Agent` tool | a **child session**, with `parentID` |
+| the folder | `cwd` | `directory` |
+
+The tokens of OpenCode are counted in three parts: the ones that were
+sent, the ones that came from the cache and the ones that were written to
+it. All of them are context that was sent, so they are the context the
+pool shows.
+
+### What OpenCode does not have
+
+**No session end.** An OpenCode session stays on disk and can be resumed
+later; the process that ran it may be long gone. The pool therefore ends
+an OpenCode session the way it ends a quiet Claude Code one: the
+character climbs out, and the sweeper takes it away when nobody says
+anything for a while. The next prompt brings it back.
+
+**No list of background tasks.** Claude Code's `Stop` payload carries the
+work that is still running. OpenCode's subagents are child sessions, and
+that is where they come from.
+
+### The state of OpenCode on disk
+
+OpenCode keeps its sessions in a SQLite database
+(`~/.local/share/opencode/opencode.db`), in the table `session_v2` — or
+`session` in the older versions. The reconciler reads it: the database
+first, because it is there without a server running, and OpenCode's own
+API (`opencode api GET /session`) second, for when the database cannot be
+read.
+
+The database keeps every session OpenCode ever ran — hundreds of them —
+so the reader only brings back the ones that were touched in the last few
+minutes. The pool shows now, not a museum.
+
+A session that is older than that is not taken away by the reader: the
+reader only knows what it can see, and a session that is quiet is not
+gone. The **sweeper** ends it, exactly as it ends a quiet Claude Code
+session: the character climbs out of the water when the session goes
+idle, and it leaves the pool when nobody has said anything for a while.

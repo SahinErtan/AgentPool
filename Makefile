@@ -15,7 +15,7 @@ VERSION := $(shell sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\
 STAGE   := dist/agentpool-$(VERSION)
 TARBALL := dist/agentpool-$(VERSION).tar.gz
 
-.PHONY: help venv install dev server server-stop frontend build test test-backend test-frontend lab agentpool clean plugin plugin-uninstall release
+.PHONY: help venv install dev server server-stop frontend build test test-backend test-frontend lab agentpool clean plugin plugin-uninstall plugin-opencode plugin-opencode-uninstall release
 
 help:
 	@echo "make venv      - create the python 3.11 environment"
@@ -29,6 +29,8 @@ help:
 	@echo "make agentpool - ask the running pool what the agents are doing"
 	@echo "make plugin    - install the Claude Code plugin from ./plugin"
 	@echo "make plugin-uninstall - remove the Claude Code plugin again"
+	@echo "make plugin-opencode - install the OpenCode plugin from ./plugin"
+	@echo "make plugin-opencode-uninstall - remove the OpenCode plugin again"
 	@echo "make release   - pack the plugin and the frontend into dist/"
 
 venv:
@@ -115,6 +117,25 @@ plugin: build
 plugin-uninstall:
 	@claude plugin uninstall agentpool@agentpool-local || true
 	@claude plugin marketplace remove agentpool-local || true
+
+# The OpenCode plugin is a file in the global plugin directory. OpenCode
+# loads the plugins it finds there when its server starts, so the server
+# is told to reload once the file is in place. It stays a separate step
+# from `make install`, like the Claude Code plugin: writing to a global
+# configuration is a deliberate thing to do.
+OPENCODE_PLUGINS := $(HOME)/.config/opencode/plugins
+
+plugin-opencode:
+	@mkdir -p $(OPENCODE_PLUGINS)
+	@cp plugin/opencode/agentpool.ts $(OPENCODE_PLUGINS)/agentpool.ts
+	@echo ""
+	@echo "AgentPool is installed for OpenCode."
+	@echo "Run 'opencode service restart' so OpenCode picks it up."
+	@echo "The dashboard comes up on http://127.0.0.1:$(PORT)"
+
+plugin-opencode-uninstall:
+	@rm -f $(OPENCODE_PLUGINS)/agentpool.ts
+	@echo "the OpenCode plugin is gone"
 
 clean:
 	rm -rf frontend/dist frontend/node_modules dist

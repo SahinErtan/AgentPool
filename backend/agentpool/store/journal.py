@@ -81,6 +81,10 @@ def _agent_event(payload: Dict[str, Any]) -> Optional[AgentEvent]:
             tokens_out=payload.get("tokens_out"),
             tokens_total=payload.get("tokens_total"),
             source=str(payload.get("source", "hook")),
+            # The tool the agent runs on. It must survive the journal:
+            # an event that is replayed without it comes back as an agent
+            # of Claude Code, and the reader of Claude Code takes it away.
+            harness=str(payload.get("harness", "claude-code")),
             raw=payload.get("raw") or {},
         )
     except (TypeError, ValueError):

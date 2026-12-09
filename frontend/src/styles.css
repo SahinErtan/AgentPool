@@ -638,6 +638,28 @@ body {
   color: #8fb3c9;
 }
 
+/* The badge that says which tool an agent runs on. It is small on
+   purpose: the pool shows the agents of several tools at once, and the
+   badge only has to be there, not to be looked at. */
+.badge {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid #1d4a63;
+  border-radius: 999px;
+  background: rgba(29, 74, 99, 0.28);
+  color: #bfe4f7;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.badge--opencode {
+  border-color: #3c5a2e;
+  background: rgba(60, 90, 46, 0.28);
+  color: #d3f0bf;
+}
+
 .inspector__close {
   background: none;
   border: none;

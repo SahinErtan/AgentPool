@@ -70,7 +70,10 @@ function firstName(...candidates: (string | null | undefined)[]): string | null 
 
 /** The session's id without its prefix, for the last fallback of a session. */
 function sessionKey(agent: AgentView): string {
-  return agent.session_id ?? agent.id.replace(/^session:/, '');
+  // The prefix names the source: "session:" for Claude Code, "oc:session:"
+  // for OpenCode. A session of one tool must not be read as a session of
+  // the other, so the whole prefix goes.
+  return agent.session_id ?? agent.id.replace(/^(?:[a-z0-9]+:)?session:/, '');
 }
 
 /**

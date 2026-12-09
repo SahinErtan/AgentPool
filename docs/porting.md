@@ -34,6 +34,36 @@ enforces that: it parses the bridge with `ast` and fails if a file mentions
 | `scenes/registry.py` | One line: your scene instead of the pool. |
 | `frontend/src/scene/<your scene>/` | The layout and the scene. |
 
+## The sources
+
+The bridge reads the tools the agents run on. There are two of them now —
+Claude Code and OpenCode — and they are *sources*, not scenes: a source
+fills the shared model, a scene draws it. Lifting the bridge brings both
+of them along, and the ports and the readers of a source you do not want
+cost nothing: they find no file and no server.
+
+A third source is a file next to the others:
+
+```python
+# backend/agentpool/bridge/<your source>.py
+
+def session_agent_id(session_id: str) -> str: ...
+def sub_agent_id(session_id: str) -> str: ...
+def normalize(payload: dict) -> list[BridgeEvent]: ...
+def reconcile(registry, sessions, *, now=None) -> list[AgentState]: ...
+```
+
+`normalize` is a **pure function**: the same payload always yields the
+same events, which is what makes it testable. `reconcile` reads what the
+source knows on disk and merges it into the registry, and it must never
+take away the agents of another source — a reader only knows about its
+own.
+
+The ids of a source live in their own namespace (`session:` for Claude
+Code, `oc:session:` for OpenCode), so two sources never meet in the
+registry. Every event carries the source it came from (`harness`), and
+the inspector shows it as a badge.
+
 The character system is reusable too, and it is worth lifting: the procedural
 characters, the pose blend and the swim styles are in
 

@@ -17,6 +17,7 @@ from typing import Any, Deque, Dict, List, Optional, Set
 from fastapi import APIRouter, Request
 
 from .. import notify
+from ..bridge.adapters import adapter_for
 from ..bridge.events import AgentEvent, SessionEvent
 from ..bridge.normalizer import normalize
 from . import auth
@@ -92,6 +93,32 @@ def _delivery_id(payload: Any) -> Optional[str]:
     return None
 
 
+def _opencode_delivery_id(payload: Any) -> Optional[str]:
+    """The id of an OpenCode delivery.
+
+    The plugin does not send a delivery id, so one is derived from what
+    the payload carries: the id of the event on OpenCode's bus is unique
+    for one event, and the call id is unique for one tool call.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for key in ID_KEYS:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"id:{value.strip()}"
+    event = payload.get("event")
+    if isinstance(event, dict):
+        event_id = event.get("id")
+        if isinstance(event_id, str) and event_id.strip():
+            return f"event:{event_id.strip()}"
+    call_id = payload.get("callID") or payload.get("call_id")
+    if isinstance(call_id, str) and call_id.strip():
+        hook = payload.get("hook")
+        hook = hook if isinstance(hook, str) else "?"
+        return f"call:{hook}:{call_id.strip()}"
+    return None
+
+
 def _event_key(delivery_id: Optional[str], index: int) -> Optional[str]:
     """The key that tells one event of a delivery from another.
 
@@ -111,42 +138,15 @@ def create_ingest_router(
     # One delivery, one effect: the ids that were already applied.
     seen = _SeenIds(SEEN_ID_CAP)
 
-    @router.post("/hooks/{event}")
-    async def ingest(event: str, request: Request) -> Dict[str, Any]:
-        # A page in the browser may post to this port without asking. A
-        # browser always says where it comes from, so the check is only
-        # made when there is an origin to check: the hook itself does not
-        # send one and must not be turned away.
-        if counters is not None:
-            counters.delivery()
-        origin = request.headers.get("origin")
-        if origin is not None:
-            if not auth.origin_is_allowed(origin):
-                log.warning("refused a delivery from %s", origin)
-                if counters is not None:
-                    counters.refuse(f"a delivery from {origin}")
-                return {"ok": True, "accepted": 0, "duplicates": 0}
-            if not auth.content_type_is_allowed(request.headers.get("content-type")):
-                log.warning(
-                    "refused a delivery with the content type %s",
-                    request.headers.get("content-type"),
-                )
-                if counters is not None:
-                    counters.refuse("a delivery with the wrong content type")
-                return {"ok": True, "accepted": 0, "duplicates": 0}
-
+    async def apply_delivery(payload: Any, normalise, delivery_id_of) -> Dict[str, Any]:
+        """Normalise one delivery and apply what it means."""
         try:
-            payload = await request.json()
-        except Exception:
-            return {"ok": True, "accepted": 0, "duplicates": 0}
-
-        try:
-            events = normalize(payload)
+            events = normalise(payload)
         except Exception:
             log.exception("normalisation failed")
             return {"ok": True, "accepted": 0, "duplicates": 0}
 
-        delivery_id = _delivery_id(payload)
+        delivery_id = delivery_id_of(payload)
         accepted = 0
         duplicates = 0
         for index, item in enumerate(events):
@@ -181,6 +181,63 @@ def create_ingest_router(
             counters.accepted_events(accepted)
             counters.duplicate_events(duplicates)
         return {"ok": True, "accepted": accepted, "duplicates": duplicates}
+
+    async def read_payload(request: Request) -> Optional[Any]:
+        """The payload of a delivery, or None when it cannot be read.
+
+        The origin is checked first: a page in the browser may post to
+        this port without asking. A browser always says where it comes
+        from, so the check is only made when there is an origin to check:
+        the hook itself does not send one and must not be turned away.
+        """
+        if counters is not None:
+            counters.delivery()
+        origin = request.headers.get("origin")
+        if origin is not None:
+            if not auth.origin_is_allowed(origin):
+                log.warning("refused a delivery from %s", origin)
+                if counters is not None:
+                    counters.refuse(f"a delivery from {origin}")
+                return None
+            if not auth.content_type_is_allowed(request.headers.get("content-type")):
+                log.warning(
+                    "refused a delivery with the content type %s",
+                    request.headers.get("content-type"),
+                )
+                if counters is not None:
+                    counters.refuse("a delivery with the wrong content type")
+                return None
+        try:
+            return await request.json()
+        except Exception:
+            return None
+
+    @router.post("/hooks/{event}")
+    async def ingest(event: str, request: Request) -> Dict[str, Any]:
+        payload = await read_payload(request)
+        if payload is None:
+            return {"ok": True, "accepted": 0, "duplicates": 0}
+        return await apply_delivery(payload, normalize, _delivery_id)
+
+    @router.post("/ingest/{source}")
+    async def ingest_source(source: str, request: Request) -> Dict[str, Any]:
+        """A delivery from a source that is not Claude Code.
+
+        The source names itself: the pool has to know which tool the
+        agents come from, and the payload of one tool is not the payload
+        of another.
+        """
+        payload = await read_payload(request)
+        if payload is None:
+            return {"ok": True, "accepted": 0, "duplicates": 0}
+        adapter = adapter_for(source)
+        if adapter is None:
+            log.warning("refused a delivery from the unknown source %s", source)
+            return {"ok": True, "accepted": 0, "duplicates": 0}
+        delivery_id_of = (
+            _opencode_delivery_id if source == "opencode" else _delivery_id
+        )
+        return await apply_delivery(payload, adapter.normalize, delivery_id_of)
 
     return router
 

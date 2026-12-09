@@ -519,3 +519,49 @@ def test_the_replay_call_survives_a_broken_journal(monkeypatch, tmp_path) -> Non
 
     assert response.status_code == 200
     assert response.json()["ok"] is True
+
+
+def test_a_second_spawn_does_not_send_the_character_back_to_the_gate() -> None:
+    """A source that tells about a session again must not move it.
+
+    OpenCode sends ``session.updated`` for a session that is already in
+    the pool — every time the title, the agent or the model changes. The
+    second arrival is not a new character: it is the same one, told
+    about again. Placing it a second time would send it back to the
+    gate, and a swimmer would leave its lane.
+    """
+    registry = AgentRegistry()
+    scene = PoolScene()
+
+    spawn_into(registry, scene, "oc:session:ses_1", AgentStatus.IDLE)
+    state = registry.get("oc:session:ses_1")
+    first = scene.presentation(state)
+
+    registry.apply(event("oc:session:ses_1", "spawned", AgentStatus.IDLE))
+    asyncio.run(scene.on_agent_spawned(registry.get("oc:session:ses_1")))
+
+    assert scene.presentation(state) == first
+
+
+def test_a_swimmer_keeps_its_lane_when_its_session_is_told_about_again() -> None:
+    """The same, for a character that is in the water.
+
+    This is the case that hurts: the character has dived in and swims in
+    its lane, and the source says something about the session. Before the
+    fix the character was sent back to the gate to dive in again.
+    """
+    registry = AgentRegistry()
+    scene = PoolScene()
+
+    spawn_into(registry, scene, "oc:session:ses_2", AgentStatus.WORKING)
+    state = registry.get("oc:session:ses_2")
+    # It swims now: it has dived in and taken its lane.
+    asyncio.run(scene.on_agent_started(state))
+    first = scene.presentation(state)
+    assert first["props"].get("lane") is not None
+    assert first["props"].get("from") == "ladder"
+
+    registry.apply(event("oc:session:ses_2", "spawned", AgentStatus.WORKING))
+    asyncio.run(scene.on_agent_spawned(registry.get("oc:session:ses_2")))
+
+    assert scene.presentation(state) == first

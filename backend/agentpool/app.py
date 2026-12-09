@@ -16,6 +16,7 @@ from .api.ingest import create_ingest_router
 from .api.state import create_metrics_router, create_state_router
 from .api.ws import WsHub, create_ws_router
 from .bridge.broker import Broker
+from .bridge import opencode as opencode_bridge
 from .bridge.reconcile import gone_agents, mark_gone, reconcile
 from .bridge.registry import AgentRegistry
 from .config import Settings
@@ -77,6 +78,41 @@ def _scene_exit_hook(scene):
         loop.create_task(scene.on_agent_removed(agent_id))
 
     return hook
+
+
+async def prune_gone(registry, settings) -> list:
+    """The agents no source knows about any more.
+
+    They walk out of the gate with everybody else.
+
+    Only Claude Code is asked: the agents of OpenCode are ended by the
+    sweeper, because OpenCode has no "the session is closed" event and
+    the disk of a session that is still open does not say it is over. The
+    reader of OpenCode brings back what it can see, and the sweeper
+    decides when a quiet session has had enough.
+    """
+    return mark_gone(registry, gone_agents(registry, settings.claude_dir))
+
+
+async def reconcile_all(registry, settings) -> list:
+    """Read every source and merge what it knows into the registry.
+
+    The two sources are read one after the other and merged into the
+    same registry: the pool shows the agents of every tool at once, and
+    an agent of one tool is never taken away by the reader of the other.
+    """
+    changed = []
+    changed.extend(await asyncio.to_thread(reconcile, registry, settings.claude_dir))
+
+    sessions = await asyncio.to_thread(
+        opencode_bridge.read_all_sessions, settings.opencode_db
+    )
+    if sessions is not None:
+        changed.extend(
+            await asyncio.to_thread(opencode_bridge.reconcile, registry, sessions)
+        )
+    changed.extend(await prune_gone(registry, settings))
+    return changed
 
 
 async def sweep_once(registry, scene, hub) -> None:
@@ -169,12 +205,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 journal.prune()
                 # The disk is read in a thread: a transcript is big, and
                 # the event loop must not wait for it.
-                changed = await asyncio.to_thread(reconcile, registry, settings.claude_dir)
-                # The disk is the truth in both directions: what it has is
-                # merged in, and what it does not have any more goes out.
-                changed.extend(
-                    mark_gone(registry, gone_agents(registry, settings.claude_dir))
-                )
+                changed = await reconcile_all(registry, settings)
                 if not changed:
                     continue
                 # The scene has to hear about every change: a finished
@@ -208,9 +239,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         registry.set_exit_hook(_scene_exit_hook(scene))
 
         try:
-            recovered = await asyncio.to_thread(reconcile, registry, settings.claude_dir)
+            recovered = await reconcile_all(registry, settings)
             if recovered:
-                log.info("recovered %s agents from disk", recovered)
+                log.info("recovered %s agents from disk", len(recovered))
         except Exception as error:
             counters.fail_background(f"the reconciliation failed: {error}")
             log.exception("reconciliation failed")
@@ -237,9 +268,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             log.exception("the journal could not be replayed")
 
         # The agents the disk does not know about have gone. They walk out
-        # of the gate with everybody else.
+        # of the gate with everybody else. The journal replay above may
+        # have brought some of them back, so the check is done again.
         try:
-            mark_gone(registry, gone_agents(registry, settings.claude_dir))
+            await prune_gone(registry, settings)
         except Exception as error:
             counters.fail_background(f"the gone agents could not be marked: {error}")
             log.exception("the gone agents could not be marked")

@@ -89,6 +89,7 @@ def render_agent(agent: Dict[str, Any]) -> str:
     for key in (
         "id",
         "kind",
+        "harness",
         "session_id",
         "cwd",
         "project",
