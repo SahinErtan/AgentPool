@@ -213,9 +213,10 @@ sends it with every payload, so the backend does not have to ask for it.
 That is the whole plugin: no pool vocabulary, no scene, no decisions.
 
 **`make plugin-opencode`** copies it to `~/.config/opencode/plugins/agentpool.ts`
-and prints how to undo it. It stays separate from `make plugin`, for the
-same reason the Claude Code plugin is separate from `make install`: writing
-to a global configuration is a deliberate step.
+— together with the script that starts the backend — and prints how to
+undo it. It stays separate from `make plugin`, for the same reason the
+Claude Code plugin is separate from `make install`: writing to a global
+configuration is a deliberate step.
 
 OpenCode discovers the direct `.ts` and `.js` files of every
 `.opencode/plugins/` directory it finds, and the global one lives beside
@@ -223,9 +224,15 @@ the global config: `~/.config/opencode/plugins/`. A change under a watched
 config directory reloads on its own; a new file needs
 `opencode service restart`.
 
-OpenCode loads the plugins when its server starts, so the dashboard has to
-be running before the first OpenCode session — the same rule as for Claude
-Code, where the plugin starts the backend itself.
+### The pool comes up by itself
+
+The Claude Code plugin starts the backend on `SessionStart`. The OpenCode
+plugin does the same before it sends anything: it asks the backend
+whether it answers, and if it does not, it starts it with the same
+script — told to only start and not to deliver a hook, because the
+OpenCode plugin has no Claude Code payload to hand over.
+
+A backend that will not come up is not started again for every event.
 
 ### Step 5 — The reconciler
 
@@ -309,8 +316,8 @@ before the commit, not a wish list.
 
 | Check | How | Result |
 |---|---|---|
-| The backend suite passes | `make test-backend` | 237 passed |
-| The frontend suite passes | `make test-frontend` | 487 passed |
+| The backend suite passes | `make test-backend` | 240 passed |
+| The frontend suite passes | `make test-frontend` | 488 passed |
 | The types are right | `cd frontend && npx tsc -b` | no errors |
 | The bridge is still scene-agnostic | `tests/test_bridge_is_scene_agnostic.py` | passes |
 
@@ -340,7 +347,10 @@ before the commit, not a wish list.
 | A swimmer keeps its lane when its session is told about again | `tests/test_scene_truth.py` |
 | The last part is the name of the model in every convention | `frontend/test/harness.test.ts` |
 | The plugin sends what the backend expects | `frontend/test/opencodePlugin.test.ts` |
+| The pool is asked whether it is running before the first event | `frontend/test/opencodePlugin.test.ts` |
 | A broken event never breaks the session | `frontend/test/opencodePlugin.test.ts` |
+| The script that starts the backend delivers the hook — or nothing | `tests/test_ensure_server.py` |
+| The script never breaks the session | `tests/test_ensure_server.py` |
 | The model of a provider is named without the provider | `frontend/test/harness.test.ts` |
 | A subagent of OpenCode takes the colour of its session | `frontend/test/harness.test.ts` |
 

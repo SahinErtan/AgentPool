@@ -16,15 +16,26 @@ import { AgentPoolPlugin } from '../../plugin/opencode/agentpool';
 type Delivery = { url: string; body: any };
 
 /** Take the place of the backend and keep what the plugin sends. */
-function capture(): { deliveries: Delivery[]; restore: () => void } {
+function capture(): {
+  deliveries: Delivery[];
+  checks: string[];
+  restore: () => void;
+} {
   const deliveries: Delivery[] = [];
+  const checks: string[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = ((url: string, init: any) => {
+    if (String(url).endsWith('/api/health')) {
+      // The plugin asks whether the pool is running before it posts.
+      checks.push(String(url));
+      return Promise.resolve({ ok: true } as any);
+    }
     deliveries.push({ url: String(url), body: JSON.parse(init.body) });
     return Promise.resolve({ ok: true } as any);
   }) as any;
   return {
     deliveries,
+    checks,
     restore: () => {
       globalThis.fetch = original;
     },
@@ -131,6 +142,33 @@ test('a tool call is sent before and after it runs', async () => {
     assert.deepEqual(net.deliveries[0].body.args, { command: 'make test' });
     assert.equal(net.deliveries[1].body.hook, 'tool.execute.after');
     assert.equal(net.deliveries[1].body.title, 'make test');
+  } finally {
+    net.restore();
+  }
+});
+
+test('the pool is asked whether it is running before the first event', async () => {
+  /**
+   * The Claude Code plugin starts the backend on SessionStart, so a pool
+   * that is opened with a Claude Code session is always there. An
+   * OpenCode session that comes first must find the same thing.
+   */
+  const net = capture();
+  try {
+    const hooks = await AgentPoolPlugin();
+    await hooks.event({
+      event: {
+        id: 'evt_1',
+        type: 'session.created',
+        properties: { sessionID: SESSION.id, info: SESSION },
+      },
+    });
+    await tick();
+
+    assert.equal(net.checks.length, 1);
+    assert.equal(net.checks[0], 'http://127.0.0.1:38000/api/health');
+    // The event went out after the check, not before it.
+    assert.equal(net.deliveries.length, 1);
   } finally {
     net.restore();
   }

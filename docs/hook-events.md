@@ -98,6 +98,22 @@ The plugin **forwards, it does not interpret**. It keeps what it learned
 about a session — its folder, its title, its agent, its model — and sends
 it with every delivery, so the backend does not have to ask for it.
 
+### The pool comes up by itself
+
+The Claude Code plugin starts the backend on `SessionStart`, so a pool
+that is opened with a Claude Code session is always there. The OpenCode
+plugin does the same before it sends anything: it asks the backend
+whether it answers, and if it does not, it starts it with the same script
+the Claude Code plugin uses.
+
+The script is told to only start, and not to deliver a hook: the
+OpenCode plugin has no Claude Code payload to hand over, and one that
+was delivered out of the wrong place would put a session with no id into
+the pool.
+
+A backend that will not come up is not started again for every event —
+the plugin waits half a minute between two attempts.
+
 | What the plugin sends | What the backend does |
 |---|---|
 | `event` — `session.created` | A session appears. A child session is a subagent, and it takes the lane of its parent. |

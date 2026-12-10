@@ -123,18 +123,25 @@ plugin-uninstall:
 # is told to reload once the file is in place. It stays a separate step
 # from `make install`, like the Claude Code plugin: writing to a global
 # configuration is a deliberate thing to do.
+#
+# The script that starts the backend goes with it: the plugin uses the
+# same one as the Claude Code plugin, so there is one place that knows
+# how to start the pool.
 OPENCODE_PLUGINS := $(HOME)/.config/opencode/plugins
 
 plugin-opencode:
-	@mkdir -p $(OPENCODE_PLUGINS)
+	@mkdir -p $(OPENCODE_PLUGINS) $(HOME)/.config/agentpool
+	@echo "$(CURDIR)" > $(HOME)/.config/agentpool/root
 	@cp plugin/opencode/agentpool.ts $(OPENCODE_PLUGINS)/agentpool.ts
+	@cp plugin/agentpool/scripts/agentpool-ensure-server.sh $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
+	@chmod +x $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
 	@echo ""
 	@echo "AgentPool is installed for OpenCode."
 	@echo "Run 'opencode service restart' so OpenCode picks it up."
 	@echo "The dashboard comes up on http://127.0.0.1:$(PORT)"
 
 plugin-opencode-uninstall:
-	@rm -f $(OPENCODE_PLUGINS)/agentpool.ts
+	@rm -f $(OPENCODE_PLUGINS)/agentpool.ts $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
 	@echo "the OpenCode plugin is gone"
 
 clean:

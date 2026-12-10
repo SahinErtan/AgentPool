@@ -91,6 +91,13 @@ if ! alive; then
   start_server && wait_for_server || true
 fi
 
+# The OpenCode plugin uses this script to start the backend and to do
+# nothing else: it delivers its own events, and it has no hook payload
+# to hand over.
+if [ "${AGENTPOOL_ONLY_START:-}" = "1" ]; then
+  exit 0
+fi
+
 if alive; then
   event="$(printf '%s' "${payload}" \
     | python3 -c 'import json,sys; print(json.load(sys.stdin).get("hook_event_name") or "SessionStart")' \
