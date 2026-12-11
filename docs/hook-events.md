@@ -98,6 +98,38 @@ The plugin **forwards, it does not interpret**. It keeps what it learned
 about a session — its folder, its title, its agent, its model — and sends
 it with every delivery, so the backend does not have to ask for it.
 
+### The shape of the plugin
+
+OpenCode v2 loads a plugin as a file that exports an object with an `id`
+and a `setup` that asks for what it wants to hear:
+
+```ts
+export default {
+  id: "agentpool",
+  async setup(ctx) {
+    // The bus of the server.
+    for await (const event of ctx.event.subscribe({ types: [...] })) { ... }
+    // The tools that run.
+    await ctx.tool.hook("execute.before", (event) => { ... })
+    await ctx.tool.hook("execute.after", (event) => { ... })
+    // What the person asked.
+    await ctx.session.hook("prompt", (event) => { ... })
+    return () => { /* the pool stops hearing */ }
+  },
+}
+```
+
+The package `@opencode/plugin` is provided by OpenCode itself, and
+`Plugin.define` only adds types, so the object is written out here — the
+plugin file is also bundled by the test suite, and a file that reaches
+for a package the test cannot resolve is a file that cannot be tested.
+
+The names of the events the plugin listens to are the ones the server
+knows: `session.created`, `session.updated`, `session.idle`,
+`session.deleted`, `session.error`, `session.status`, `message.updated`
+and `permission.asked`. A name the server does not know is ignored with
+a warning, and a warning on every start is noise.
+
 ### The pool comes up by itself
 
 The Claude Code plugin starts the backend on `SessionStart`, so a pool

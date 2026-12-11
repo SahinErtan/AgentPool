@@ -129,8 +129,8 @@ CHAT_MESSAGE = {
     "session": SESSION_INFO,
     "model": SESSION_INFO["model"],
     "agent": SESSION_INFO["agent"],
-    "message": {"id": "msg_2", "role": "user"},
-    "parts": [{"type": "text", "text": "Şimdi OpenCode desteğini ekle"}],
+    "message_id": "msg_2",
+    "prompt": "Şimdi OpenCode desteğini ekle",
 }
 
 TOOL_BEFORE = {
@@ -150,7 +150,7 @@ TOOL_AFTER = {
     "session": SESSION_INFO,
     "tool": "bash",
     "callID": "call_1",
-    "title": "npm test",
+    "status": "completed",
 }
 
 
@@ -227,7 +227,17 @@ def test_a_tool_that_ends_keeps_its_name() -> None:
     event = one(TOOL_AFTER)
     assert isinstance(event, AgentEvent)
     assert event.tool_name == "bash"
-    assert event.detail == "npm test"
+    assert event.detail == "completed"
+
+
+def test_a_prompt_that_came_in_parts_is_still_the_prompt() -> None:
+    """The older shape of the plugin is read as well."""
+    payload = dict(CHAT_MESSAGE)
+    payload.pop("prompt")
+    payload["parts"] = [{"type": "text", "text": "parçalardan gelen istem"}]
+    event = one(payload)
+    assert isinstance(event, AgentEvent)
+    assert event.prompt == "parçalardan gelen istem"
 
 
 def test_a_tool_call_never_renames_the_session() -> None:

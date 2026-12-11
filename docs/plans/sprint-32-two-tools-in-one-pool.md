@@ -316,8 +316,8 @@ before the commit, not a wish list.
 
 | Check | How | Result |
 |---|---|---|
-| The backend suite passes | `make test-backend` | 240 passed |
-| The frontend suite passes | `make test-frontend` | 488 passed |
+| The backend suite passes | `make test-backend` | 241 passed |
+| The frontend suite passes | `make test-frontend` | 490 passed |
 | The types are right | `cd frontend && npx tsc -b` | no errors |
 | The bridge is still scene-agnostic | `tests/test_bridge_is_scene_agnostic.py` | passes |
 
@@ -349,6 +349,8 @@ before the commit, not a wish list.
 | The plugin sends what the backend expects | `frontend/test/opencodePlugin.test.ts` |
 | The pool is asked whether it is running before the first event | `frontend/test/opencodePlugin.test.ts` |
 | A broken event never breaks the session | `frontend/test/opencodePlugin.test.ts` |
+| The plugin stops hearing when it is unloaded | `frontend/test/opencodePlugin.test.ts` |
+| The plugin has the name OpenCode shows | `frontend/test/opencodePlugin.test.ts` |
 | The script that starts the backend delivers the hook — or nothing | `tests/test_ensure_server.py` |
 | The script never breaks the session | `tests/test_ensure_server.py` |
 | The model of a provider is named without the provider | `frontend/test/harness.test.ts` |
@@ -433,3 +435,17 @@ code wins and the difference is written here.
     down to the last part, because that is the name of the model in
     every convention there is: "openrouter/anthropic/claude-opus-4-5" and
     "meta-llama/Llama-3-8B" both end in the model itself.
+13. **The plugin is written for the shape of OpenCode v2.** The first
+    version exported a function, as the V1 plugin SDK does, and OpenCode
+    refused to load it: *"Plugin must export a default definition with an
+    id and an effect or setup function."* A v2 plugin is an object with
+    an `id` and a `setup`, and it hears the bus with
+    `ctx.event.subscribe(...)`, the tools with `ctx.tool.hook(...)` and
+    the prompt with `ctx.session.hook("prompt", ...)`. The package
+    `@opencode/plugin` is provided by OpenCode itself and `Plugin.define`
+    only adds types, so the object is written out and the plugin file
+    stays bundleable — and therefore testable.
+14. **The events the plugin listens to are the ones the server knows.**
+    The names were read out of the server binary: `question.asked` is
+    not one of them in this version, and a name the server does not know
+    is ignored with a warning.

@@ -15,6 +15,11 @@
  * - the backend is started the way the Claude Code plugin starts it: the
  *   same script, with the same rules.
  *
+ * The shape of a plugin is the one of OpenCode v2: an object with an id
+ * and a setup that registers what it wants to hear. The package
+ * ``@opencode/plugin`` is provided by OpenCode itself; the definition
+ * object is written out here, because ``Plugin.define`` only adds types.
+ *
  * OpenCode loads the plugins of ``~/.config/opencode/plugins/`` when its
  * server starts. ``make plugin-opencode`` puts this file there.
  */
@@ -29,6 +34,23 @@ const HEALTH = `http://127.0.0.1:${PORT}/api/health`;
 
 /** Where ``make plugin`` writes the folder of the project. */
 const ROOT_FILE = join(process.env.HOME || "", ".config", "agentpool", "root");
+
+/**
+ * The events of the bus that the pool cares about.
+ *
+ * Every name here is one the server knows: a name it does not know is
+ * ignored with a warning, and a warning on every start is noise.
+ */
+const EVENTS = [
+  "session.created",
+  "session.updated",
+  "session.idle",
+  "session.deleted",
+  "session.error",
+  "session.status",
+  "message.updated",
+  "permission.asked",
+];
 
 /** What the pool is told about a session, learned from its events. */
 type SessionFacts = {
@@ -72,9 +94,7 @@ function sleep(ms: number): Promise<void> {
 /** Whether the backend answers. */
 async function healthy(): Promise<boolean> {
   try {
-    const answer = await fetch(HEALTH, {
-      signal: AbortSignal.timeout(1000),
-    });
+    const answer = await fetch(HEALTH, { signal: AbortSignal.timeout(1000) });
     return answer.ok;
   } catch {
     return false;
@@ -225,133 +245,104 @@ function remember(sessionID: string, info: any): SessionFacts {
   return facts;
 }
 
-export const AgentPoolPlugin = async () => {
-  return {
-    /** Everything that happens on OpenCode's event bus. */
-    event: async ({ event }: { event: any }) => {
+/** The event, with the shape the backend knows. */
+function shaped(event: any): Record<string, unknown> {
+  const properties = event?.properties ?? event?.data ?? event?.payload ?? {};
+  return { type: event?.type, properties };
+}
+
+export default {
+  /** The name of the plugin. OpenCode shows it in its list. */
+  id: "agentpool",
+
+  /** What the plugin wants to hear. */
+  async setup(ctx: any): Promise<() => void> {
+    const controller = new AbortController();
+
+    // The bus of the server: every session, every message, every
+    // question that needs an answer.
+    void (async () => {
       try {
-        const type = event?.type;
-        if (typeof type !== "string") return;
-        const properties = event?.properties ?? {};
-        const sessionID = properties.sessionID;
-
-        if (type === "session.created" || type === "session.updated") {
-          if (!sessionID) return;
-          const facts = remember(sessionID, properties.info);
-          send({
-            hook: "event",
-            delivery_id: deliveryId(type, event.id),
-            event,
-            session: facts,
-          });
-          return;
-        }
-
-        if (
-          type === "session.idle" ||
-          type === "session.deleted" ||
-          type === "session.error" ||
-          type === "session.status"
-        ) {
-          if (!sessionID) return;
-          send({
-            hook: "event",
-            delivery_id: deliveryId(type, event.id),
-            event,
-            session: sessions.get(sessionID) ?? { id: sessionID },
-          });
-          return;
-        }
-
-        if (type === "permission.asked" || type === "question.asked") {
-          if (!sessionID) return;
-          send({
-            hook: "event",
-            delivery_id: deliveryId(type, event.id),
-            event,
-            session: sessions.get(sessionID) ?? { id: sessionID },
-          });
-          return;
-        }
-
-        if (type === "message.updated") {
-          const info = properties.info;
-          if (!sessionID || !info) return;
-          send({
-            hook: "event",
-            delivery_id: deliveryId(type, event.id),
-            event,
-            session: sessions.get(sessionID) ?? { id: sessionID },
-          });
+        const stream = ctx.event.subscribe({
+          types: EVENTS,
+          signal: controller.signal,
+        });
+        for await (const event of stream) {
+          try {
+            const properties: any = (event as any)?.properties ?? {};
+            const sessionID = properties.sessionID;
+            if (!sessionID) continue;
+            const info = properties.info;
+            const facts = info ? remember(sessionID, info) : sessions.get(sessionID) ?? { id: sessionID };
+            send({
+              hook: "event",
+              delivery_id: deliveryId("event", (event as any)?.id),
+              event: shaped(event),
+              session: facts,
+            });
+          } catch {
+            // An event that cannot be read is an event that is dropped.
+          }
         }
       } catch {
-        // A plugin that breaks must not break the session.
+        // The stream ended, or never began.
       }
-    },
+    })();
 
-    /** The person asked something: the session starts working. */
-    "chat.message": async (input: any, output: any) => {
+    // The tools that run.
+    await ctx.tool.hook("execute.before", async (event: any) => {
       try {
-        const sessionID = input?.sessionID;
-        if (!sessionID) return;
-        const facts = remember(sessionID, {
-          model: input?.model,
-          agent: input?.agent,
-        });
-        send({
-          hook: "chat.message",
-          delivery_id: deliveryId("chat.message", input?.messageID),
-          session_id: sessionID,
-          session: facts,
-          model: input?.model,
-          agent: input?.agent,
-          message: output?.message,
-          parts: output?.parts ?? input?.parts,
-        });
-      } catch {
-        // A plugin that breaks must not break the session.
-      }
-    },
-
-    /** A tool is about to run. */
-    "tool.execute.before": async (input: any, output: any) => {
-      try {
-        const sessionID = input?.sessionID;
-        if (!sessionID) return;
+        if (!event?.sessionID) return;
         send({
           hook: "tool.execute.before",
-          delivery_id: deliveryId("tool.execute.before", input?.callID),
-          session_id: sessionID,
-          session: sessions.get(sessionID) ?? { id: sessionID },
-          tool: input?.tool,
-          callID: input?.callID,
-          args: output?.args,
+          delivery_id: deliveryId("tool.execute.before", event?.id),
+          session_id: event.sessionID,
+          session: sessions.get(event.sessionID) ?? { id: event.sessionID },
+          tool: event?.tool,
+          callID: event?.id,
+          args: event?.input,
         });
       } catch {
-        // A plugin that breaks must not break the session.
+        // A tool call that cannot be sent is a tool call that is dropped.
       }
-    },
+    });
 
-    /** A tool is done. */
-    "tool.execute.after": async (input: any, output: any) => {
+    await ctx.tool.hook("execute.after", async (event: any) => {
       try {
-        const sessionID = input?.sessionID;
-        if (!sessionID) return;
+        if (!event?.sessionID) return;
         send({
           hook: "tool.execute.after",
-          delivery_id: deliveryId("tool.execute.after", input?.callID),
-          session_id: sessionID,
-          session: sessions.get(sessionID) ?? { id: sessionID },
-          tool: input?.tool,
-          callID: input?.callID,
-          title: output?.title,
-          args: input?.args ?? output?.args,
+          delivery_id: deliveryId("tool.execute.after", event?.id),
+          session_id: event.sessionID,
+          session: sessions.get(event.sessionID) ?? { id: event.sessionID },
+          tool: event?.tool,
+          callID: event?.id,
+          status: event?.status,
         });
       } catch {
-        // A plugin that breaks must not break the session.
+        // A tool call that cannot be sent is a tool call that is dropped.
       }
-    },
-  };
-};
+    });
 
-export default AgentPoolPlugin;
+    // What the person asked: the session starts working.
+    await ctx.session.hook("prompt", async (event: any) => {
+      try {
+        if (!event?.sessionID) return;
+        const text = event?.prompt?.text;
+        send({
+          hook: "chat.message",
+          delivery_id: deliveryId("chat.message", event?.messageID),
+          session_id: event.sessionID,
+          session: sessions.get(event.sessionID) ?? { id: event.sessionID },
+          message_id: event?.messageID,
+          prompt: typeof text === "string" ? text : undefined,
+        });
+      } catch {
+        // A prompt that cannot be sent is a prompt that is dropped.
+      }
+    });
+
+    // The pool stops hearing when the plugin is unloaded.
+    return () => controller.abort();
+  },
+};

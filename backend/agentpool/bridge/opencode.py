@@ -493,7 +493,9 @@ def normalize(payload: Dict[str, Any]) -> List[Any]:
 
     if hook == "chat.message":
         message = payload.get("message")
-        text = _text_of(payload.get("parts"))
+        text = payload.get("prompt")
+        if not isinstance(text, str) or not text:
+            text = _text_of(payload.get("parts"))
         if not text and isinstance(message, dict):
             text = _text_of(message.get("parts"))
         facts["id"] = str(payload.get("session_id") or facts.get("id") or "")
@@ -519,12 +521,13 @@ def normalize(payload: Dict[str, Any]) -> List[Any]:
         facts["id"] = str(payload.get("session_id") or facts.get("id") or "")
         args = payload.get("args")
         before = hook == "tool.execute.before"
+        detail = payload.get("title") or payload.get("status") or tool
         events.append(
             _session_event(
                 facts,
                 type="note",
                 status=AgentStatus.WORKING,
-                detail=str(payload.get("title") or tool or "")[:120] or None,
+                detail=str(detail)[:120] if detail else None,
                 tool_name=str(tool) if tool else None,
                 tool_use_id=str(call_id) if call_id else None,
                 activity=summarize_tool(str(tool) if tool else None, args) if before else None,
