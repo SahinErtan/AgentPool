@@ -15,7 +15,7 @@ from typing import Any, List, Optional
 from .events import AgentEvent, AgentKind, AgentStatus
 from .homes import Homes, as_homes
 from .registry import AgentRegistry, AgentState
-from .sources import read_agents_cli, read_sessions, read_subagents
+from .sources import read_agents_cli, read_sessions, read_subagents, running_in_background
 from .transcript import find_session_transcript, read_agent_calls
 from .usage import READER, UsageReader
 
@@ -184,9 +184,7 @@ def _reconcile_home(
         )
 
     if use_cli:
-        for item in read_agents_cli(claude_dir) or []:
-            if item.get("kind") != "background":
-                continue
+        for item in running_in_background(read_agents_cli(claude_dir) or []):
             task_id = item.get("id") or item.get("sessionId")
             if not task_id:
                 continue
@@ -347,9 +345,7 @@ def _known_ids_of_home(
         items = read_agents_cli(claude_dir)
         if items is None:
             return None
-        for item in items:
-            if item.get("kind") != "background":
-                continue
+        for item in running_in_background(items):
             task_id = item.get("id") or item.get("sessionId")
             if task_id:
                 known.add(f"wf:{task_id}")

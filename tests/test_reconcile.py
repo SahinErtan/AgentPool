@@ -392,3 +392,29 @@ def test_a_subagent_gets_its_model_from_the_metadata_file(tmp_path: Path) -> Non
     state = registry.get("sub:abc123")
     assert state is not None
     assert state.model == "MiniMax-M3.1-Flash"
+
+
+def test_a_background_session_without_a_process_is_not_in_the_pool(tmp_path: Path, monkeypatch) -> None:
+    """A question nobody answered is not an agent that works.
+
+    Claude Code ends the process of a background session that waits for an
+    hour, and goes on listing the session as blocked, without a pid.
+    """
+    import agentpool.bridge.reconcile as reconcile_module
+
+    asked = {"id": "asked", "kind": "background", "sessionId": "s1", "name": "Asked", "state": "blocked"}
+    items = [{**asked, "pid": 4242, "status": "waiting"}]
+    monkeypatch.setattr(reconcile_module, "read_agents_cli", lambda *args, **kwargs: items)
+    registry = AgentRegistry()
+
+    reconcile(registry, tmp_path)
+    assert registry.get("wf:asked") is not None, "its process is alive"
+    assert gone_agents(registry, tmp_path) == []
+
+    # The process has ended, and the question is still there.
+    items[:] = [asked]
+    assert gone_agents(registry, tmp_path) == ["wf:asked"]
+
+    after_a_restart = AgentRegistry()
+    reconcile(after_a_restart, tmp_path)
+    assert after_a_restart.get("wf:asked") is None

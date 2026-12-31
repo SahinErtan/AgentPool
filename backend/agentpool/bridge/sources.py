@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 
 def _to_seconds(value: Any) -> float:
@@ -157,3 +157,15 @@ def read_agents_cli(
     if not isinstance(data, list):
         return None
     return [item for item in data if isinstance(item, dict)]
+
+
+def running_in_background(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The background sessions of ``read_agents_cli`` that have a process.
+
+    The CLI also lists the ones that stopped with a question nobody has
+    answered: Claude Code ends the process of a session that waits for an
+    hour, and keeps the question. It names a ``pid`` only while the process
+    is alive. Measured on the live pool: a session that had asked something
+    three weeks before was still swimming.
+    """
+    return [item for item in items if item.get("kind") == "background" and item.get("pid")]

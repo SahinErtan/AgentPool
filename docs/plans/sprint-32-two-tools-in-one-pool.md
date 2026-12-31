@@ -474,3 +474,6 @@ code wins and the difference is written here.
     sprint, found while watching the live pool: only the bodies on a lounger
     were asked, and one that queues has left its lounger. It stood at the
     kiosk until its agent had work again.
+22. **A background session without a process is not in the pool.** `claude
+    agents --json` goes on listing one that stopped with an open question.
+    Only the ones with a `pid` are running.
