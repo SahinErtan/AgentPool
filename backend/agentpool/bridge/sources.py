@@ -8,6 +8,7 @@ AgentPool existed.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -105,7 +106,26 @@ def read_subagents(claude_dir: Path) -> List[Dict[str, Any]]:
     return found
 
 
-def read_agents_cli(timeout: float = 3.0) -> Optional[List[Dict[str, Any]]]:
+def _cli_environment(home: Optional[Path]) -> Dict[str, str]:
+    """The environment that makes the CLI answer for one home.
+
+    The backend may have been started from a session that has a home of its
+    own, and it inherits that session's ``CLAUDE_CONFIG_DIR``. The default
+    home is asked for by leaving the variable out: naming it makes the CLI
+    look for its settings in another place.
+    """
+    environment = dict(os.environ)
+    if home is None:
+        return environment
+    environment.pop("CLAUDE_CONFIG_DIR", None)
+    if home != Path.home() / ".claude":
+        environment["CLAUDE_CONFIG_DIR"] = str(home)
+    return environment
+
+
+def read_agents_cli(
+    home: Optional[Path] = None, timeout: float = 3.0
+) -> Optional[List[Dict[str, Any]]]:
     """``claude agents --json`` — the sanctioned machine interface.
 
     Only the background sessions show up here; the subagents a session spawns
@@ -124,6 +144,7 @@ def read_agents_cli(timeout: float = 3.0) -> Optional[List[Dict[str, Any]]]:
             text=True,
             timeout=timeout,
             check=False,
+            env=_cli_environment(home),
         )
     except Exception:
         return None

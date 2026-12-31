@@ -98,6 +98,9 @@ def _restore_times(state, event: AgentEvent, before) -> None:
     which during a replay is the time of the boot. The journal knows
     better when things really happened.
     """
+    if event.type == "facts":
+        # A fact is not a sign of life: it moves no clock.
+        return
     if before is None:
         state.created_at = event.ts
     state.last_event_at = event.ts

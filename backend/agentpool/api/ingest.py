@@ -20,6 +20,7 @@ from .. import notify
 from ..bridge.adapters import adapter_for
 from ..bridge.events import AgentEvent, SessionEvent
 from ..bridge.normalizer import normalize
+from ..scenes.base import replay_scene
 from . import auth
 
 log = logging.getLogger("agentpool.ingest")
@@ -96,9 +97,9 @@ def _delivery_id(payload: Any) -> Optional[str]:
 def _opencode_delivery_id(payload: Any) -> Optional[str]:
     """The id of an OpenCode delivery.
 
-    The plugin does not send a delivery id, so one is derived from what
-    the payload carries: the id of the event on OpenCode's bus is unique
-    for one event, and the call id is unique for one tool call.
+    The plugin sends one. For a delivery without it the id is derived from
+    what the payload carries: the id of the event on OpenCode's bus is
+    unique for one event, and the call id is unique for one tool call.
     """
     if not isinstance(payload, dict):
         return None
@@ -132,7 +133,7 @@ def _event_key(delivery_id: Optional[str], index: int) -> Optional[str]:
 
 
 def create_ingest_router(
-    registry, broker, scene, journal, counters=None, settings=None
+    registry, broker, scene, journal, counters=None, settings=None, homes=None
 ) -> APIRouter:
     router = APIRouter()
     # One delivery, one effect: the ids that were already applied.
@@ -217,6 +218,8 @@ def create_ingest_router(
         payload = await read_payload(request)
         if payload is None:
             return {"ok": True, "accepted": 0, "duplicates": 0}
+        if homes is not None:
+            homes.learn(payload)
         return await apply_delivery(payload, normalize, _delivery_id)
 
     @router.post("/ingest/{source}")
@@ -268,9 +271,15 @@ async def _dispatch(registry, broker, scene, item: AgentEvent, changed, settings
     if item.type == "spawned":
         for state in changed:
             await scene.on_agent_spawned(state)
-    elif item.type == "started":
+    elif item.type in ("started", "alive"):
         for state in changed:
-            await scene.on_agent_started(state)
+            if scene.knows(state.id):
+                await scene.on_agent_started(state)
+            else:
+                # A prompt may be the first thing the scene hears about an
+                # agent, or the first thing after it walked out. It has to be
+                # placed, or the scene counts its lane and forgets its name.
+                await replay_scene(scene, state)
     elif item.type == "finished":
         for state in changed:
             await scene.on_agent_finished(state)

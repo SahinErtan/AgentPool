@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,6 +37,22 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _claude_dirs(default: Path) -> Tuple[Path, ...]:
+    """The Claude Code homes to read from the start.
+
+    ``AGENTPOOL_CLAUDE_DIR`` may name several, separated like the entries of
+    ``PATH``. Without it the default home is read, and the one the backend was
+    started from when that session had a home of its own.
+    """
+    raw = os.environ.get("AGENTPOOL_CLAUDE_DIR")
+    if raw:
+        named = [part for part in raw.split(os.pathsep) if part.strip()]
+    else:
+        named = [str(default), os.environ.get("CLAUDE_CONFIG_DIR", "")]
+    homes = [Path(part.strip()).expanduser() for part in named if part.strip()]
+    return tuple(dict.fromkeys(homes)) or (default,)
+
+
 @dataclass(frozen=True)
 class Settings:
     """Everything the backend needs, overridable through ``AGENTPOOL_*`` env vars."""
@@ -44,6 +61,9 @@ class Settings:
     host: str = "127.0.0.1"
     scene: str = "pool"
     claude_dir: Path = Path.home() / ".claude"
+    #: The other Claude Code homes to read. The hooks teach the backend about
+    #: more of them while it runs (``bridge/homes.py``).
+    more_claude_dirs: Tuple[Path, ...] = ()
     #: The database OpenCode keeps its sessions in. It is the counterpart
     #: of the folder Claude Code writes its sessions to, and it is read
     #: only when it is there.
@@ -69,13 +89,13 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         defaults = cls()
+        claude_dir, *more_claude_dirs = _claude_dirs(defaults.claude_dir)
         return cls(
             port=_env_int("AGENTPOOL_PORT", defaults.port),
             host=os.environ.get("AGENTPOOL_HOST", defaults.host),
             scene=os.environ.get("AGENTPOOL_SCENE", defaults.scene),
-            claude_dir=Path(
-                os.environ.get("AGENTPOOL_CLAUDE_DIR", str(defaults.claude_dir))
-            ).expanduser(),
+            claude_dir=claude_dir,
+            more_claude_dirs=tuple(more_claude_dirs),
             opencode_db=Path(
                 os.environ.get("AGENTPOOL_OPENCODE_DB", str(defaults.opencode_db))
             ).expanduser(),

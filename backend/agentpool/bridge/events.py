@@ -34,7 +34,7 @@ class AgentEvent:
 
     event_id: str
     ts: float
-    type: str  # spawned | started | finished | removed | note
+    type: str  # spawned | started | finished | removed | note | facts | alive
     agent_id: str
     kind: AgentKind
     session_id: Optional[str]

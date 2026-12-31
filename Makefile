@@ -127,14 +127,20 @@ plugin-uninstall:
 # The script that starts the backend goes with it: the plugin uses the
 # same one as the Claude Code plugin, so there is one place that knows
 # how to start the pool.
+#
+# So does the /agentpool command. Some people link the command folder of
+# OpenCode to the one of Claude Code, and the command may be there as a link
+# to this very file: a link is left alone, by the install and by the removal.
 OPENCODE_PLUGINS := $(HOME)/.config/opencode/plugins
+OPENCODE_COMMANDS := $(HOME)/.config/opencode/commands
 
 plugin-opencode:
-	@mkdir -p $(OPENCODE_PLUGINS) $(HOME)/.config/agentpool
+	@mkdir -p $(OPENCODE_PLUGINS) $(OPENCODE_COMMANDS) $(HOME)/.config/agentpool
 	@echo "$(CURDIR)" > $(HOME)/.config/agentpool/root
 	@cp plugin/opencode/agentpool.ts $(OPENCODE_PLUGINS)/agentpool.ts
 	@cp plugin/agentpool/scripts/agentpool-ensure-server.sh $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
 	@chmod +x $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
+	@[ -L $(OPENCODE_COMMANDS)/agentpool.md ] || cp plugin/agentpool/commands/agentpool.md $(OPENCODE_COMMANDS)/agentpool.md
 	@echo ""
 	@echo "AgentPool is installed for OpenCode."
 	@echo "Run 'opencode service restart' so OpenCode picks it up."
@@ -142,6 +148,7 @@ plugin-opencode:
 
 plugin-opencode-uninstall:
 	@rm -f $(OPENCODE_PLUGINS)/agentpool.ts $(OPENCODE_PLUGINS)/agentpool-ensure-server.sh
+	@[ -L $(OPENCODE_COMMANDS)/agentpool.md ] || rm -f $(OPENCODE_COMMANDS)/agentpool.md
 	@echo "the OpenCode plugin is gone"
 
 clean:

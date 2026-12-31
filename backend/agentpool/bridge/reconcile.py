@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from .events import AgentEvent, AgentKind, AgentStatus
+from .homes import Homes, as_homes
 from .registry import AgentRegistry, AgentState
 from .sources import read_agents_cli, read_sessions, read_subagents
 from .transcript import find_session_transcript, read_agent_calls
@@ -23,13 +24,30 @@ log = logging.getLogger("agentpool.reconcile")
 
 def reconcile(
     registry: AgentRegistry,
-    claude_dir: Path,
+    claude_dir: Homes,
     *,
     now: Optional[float] = None,
     use_cli: bool = True,
     usage: UsageReader = READER,
 ) -> List[AgentState]:
-    """Merge the on-disk state into the registry.
+    """Merge the state of every Claude Code home into the registry."""
+    changed: List[AgentState] = []
+    for home in as_homes(claude_dir):
+        changed.extend(
+            _reconcile_home(registry, home, now=now, use_cli=use_cli, usage=usage)
+        )
+    return changed
+
+
+def _reconcile_home(
+    registry: AgentRegistry,
+    claude_dir: Path,
+    *,
+    now: Optional[float],
+    use_cli: bool,
+    usage: UsageReader,
+) -> List[AgentState]:
+    """Merge the on-disk state of one home into the registry.
 
     Returns the agents it changed. The merge never goes backwards: a hook
     that arrived after the file was written knows more than the file, so the
@@ -166,7 +184,7 @@ def reconcile(
         )
 
     if use_cli:
-        for item in read_agents_cli() or []:
+        for item in read_agents_cli(claude_dir) or []:
             if item.get("kind") != "background":
                 continue
             task_id = item.get("id") or item.get("sessionId")
@@ -277,12 +295,32 @@ def _subagent_transcript(subagent: Dict[str, Any]) -> Optional[Path]:
 
 
 def known_ids(
-    claude_dir: Path,
+    claude_dir: Homes,
     *,
     use_cli: bool = True,
     now: Optional[float] = None,
 ) -> Optional[set[str]]:
-    """The agents the disk knows about, by id.
+    """The agents any of the Claude Code homes knows about, by id.
+
+    ``None`` as soon as one of them could not be read: an agent of that
+    home would look as if nobody knew it.
+    """
+    known: set[str] = set()
+    for home in as_homes(claude_dir):
+        ids = _known_ids_of_home(home, use_cli=use_cli, now=now)
+        if ids is None:
+            return None
+        known |= ids
+    return known
+
+
+def _known_ids_of_home(
+    claude_dir: Path,
+    *,
+    use_cli: bool,
+    now: Optional[float],
+) -> Optional[set[str]]:
+    """The agents the disk of one home knows about, by id.
 
     ``None`` means the disk could not be read for the background tasks: the
     caller must not conclude that every workflow is gone.
@@ -306,7 +344,7 @@ def known_ids(
             known.add(f"sub:{subagent['agent_id']}")
 
     if use_cli:
-        items = read_agents_cli()
+        items = read_agents_cli(claude_dir)
         if items is None:
             return None
         for item in items:
@@ -321,7 +359,7 @@ def known_ids(
 
 def gone_agents(
     registry: AgentRegistry,
-    claude_dir: Path,
+    claude_dir: Homes,
     *,
     use_cli: bool = True,
     now: Optional[float] = None,
@@ -342,13 +380,17 @@ def gone_agents(
     of Claude Code knows nothing about the agents of OpenCode, and they
     would all be taken away by a reader that never saw them.
     """
+    # The agents are listed before the disk is read. Reading takes seconds,
+    # and a session that starts in the meantime is not on the list that was
+    # read — it would be thrown out in the moment it came in.
+    present = registry.snapshot()
     known = known_ids(claude_dir, use_cli=use_cli, now=now)
     if known is None:
         # The disk could not be read: nothing is known, so nothing goes.
         return []
 
     gone: List[str] = []
-    for state in registry.snapshot():
+    for state in present:
         if state.harness != harness:
             # Another tool's agents: not this reader's business.
             continue

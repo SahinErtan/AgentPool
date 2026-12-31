@@ -130,6 +130,17 @@ because it changes your global Claude Code settings. After this:
 > in `~/.config/agentpool/root`, so the plugin can start the backend from
 > there. If you move the folder, run `make plugin` again.
 
+If you use [OpenCode](https://opencode.ai) as well, connect it the same way
+(version 2.7.0 or newer):
+
+```sh
+make plugin-opencode
+opencode service restart
+```
+
+This puts the plugin and the `/agentpool` command into `~/.config/opencode/`.
+The restart may interrupt the OpenCode sessions that are running.
+
 ### 4. Open the pool
 
 Start any Claude Code session, then open:
@@ -200,10 +211,11 @@ make agentpool ARGS="--agent <id>"     # one agent in detail
 Exit codes: `0` the pool answered · `1` the backend is not running · `3`
 the agent you asked for is not there.
 
-### From inside Claude Code
+### From inside Claude Code or OpenCode
 
-Type **`/agentpool`** in a session. Claude reads the pool and tells you who
-is working, what they are doing and if anything looks stuck.
+Type **`/agentpool`** in a session. The agent reads the pool and tells you who
+is working, what they are doing and if anything looks stuck. In OpenCode the
+command comes with `make plugin-opencode`.
 
 ---
 
@@ -224,7 +236,7 @@ set one of these environment variables.
 | `AGENTPOOL_JOURNAL` | `1` | Write every event to the journal on disk. `0` turns it off. |
 | `AGENTPOOL_JOURNAL_KEEP_DAYS` | `7` | Days the journal is kept. |
 | `AGENTPOOL_JOURNAL_REPLAY_WINDOW_S` | `900` | At start, events from this many seconds back are put back into the pool. |
-| `AGENTPOOL_CLAUDE_DIR` | `~/.claude` | Where Claude Code keeps its session files. |
+| `AGENTPOOL_CLAUDE_DIR` | `~/.claude` | Where Claude Code keeps its session files. Several folders are separated with `:`. Usually not needed: a folder set with `CLAUDE_CONFIG_DIR` is found by itself. |
 | `AGENTPOOL_STATE_DIR` | `~/.local/state/agentpool` | Where the journal, the log and the pid file go. |
 | `AGENTPOOL_ROOT` | *(from `make plugin`)* | The project folder the plugin starts the backend from. |
 | `AGENTPOOL_PYTHON` | *(auto)* | The Python the plugin uses to start the backend. |
@@ -296,6 +308,7 @@ set one of these environment variables.
 ```sh
 make server-stop
 make plugin-uninstall
+make plugin-opencode-uninstall   # if you connected OpenCode
 rm -rf ~/.config/agentpool ~/.local/state/agentpool
 ```
 

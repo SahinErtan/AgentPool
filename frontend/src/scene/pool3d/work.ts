@@ -99,11 +99,15 @@ export function smoothWork(w: WorkShown, latest: WorkKind, now: number): WorkKin
  * waiting. Any later event of the agent means it was answered.
  */
 export function needsYou(
-  agent: Pick<AgentView, 'kind' | 'session_id' | 'last_event_at' | 'status'>,
+  agent: Pick<AgentView, 'id' | 'kind' | 'session_id' | 'last_event_at' | 'status'>,
   feed: readonly SessionEventView[],
   nowS: number,
 ): boolean {
-  if (agent.kind !== 'session' || !agent.session_id) return false;
+  if (!agent.session_id) return false;
+  // A subagent of Claude Code asks through its session, which raises the
+  // hand for it. A subagent of OpenCode is a session of its own — its id
+  // ends in the id of that session — and the question is its own as well.
+  if (agent.kind !== 'session' && !agent.id.endsWith(`:${agent.session_id}`)) return false;
   if (agent.status === 'finished' || agent.status === 'leaving' || agent.status === 'removed') return false;
   // The newest question of this session; the feed is not sorted for us.
   let newest: SessionEventView | null = null;

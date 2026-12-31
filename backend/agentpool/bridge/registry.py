@@ -22,6 +22,12 @@ from .events import AgentEvent, AgentKind, AgentStatus
 # the idlest go first, and the scene is told about every one of them.
 MAX_AGENTS = 300
 
+# The tools whose own disk says that a subagent is over. The sweeper leaves
+# their quiet subagents alone, because the reconciler takes them away; the
+# subagents of every other tool are ended by the sweeper, or a subagent
+# whose end was never heard would lie on a lounger for ever.
+ENDED_BY_THEIR_DISK = frozenset({"claude-code"})
+
 # The names that say nothing about the agent: the kind, or "main" that every
 # hook used to write. A real name always wins over one of these, so a session
 # that the reconciler called "pool-sprint" keeps that name when a hook calls
@@ -327,6 +333,7 @@ class AgentRegistry:
             state.status = event.status
             state.finished_at = None
             state.finished_deadline = None
+            state.leaving_deadline = None
             if event.status is AgentStatus.WORKING and state.started_at is None:
                 state.started_at = now
             if event.status is AgentStatus.FINISHED:
@@ -336,10 +343,26 @@ class AgentRegistry:
                 state.finished_deadline = now + self._exit_grace_s
             return [state]
 
-        if kind == "started":
+        if kind == "alive":
+            # A long job says nothing while it runs, so its source says that
+            # it still does. That moves the clock of the sweeper and nothing
+            # else: a line in the history every half minute would push
+            # everything out that is worth reading.
+            state = self._agents.get(event.agent_id)
+            if state is not None and state.status is AgentStatus.WORKING:
+                state.last_event_at = now
+                return []
+            if state is not None and state.status is not AgentStatus.IDLE:
+                return []
+
+        # An agent that is alive and not in the pool, or was taken for a
+        # stalled one, starts like any other.
+        if kind in ("started", "alive"):
             state = self._upsert(event, now)
-            if state.status is not AgentStatus.LEAVING:
-                state.status = AgentStatus.WORKING
+            # An agent on its way to the gate turns back: the person asked it
+            # something. It must not stay "leaving" without a deadline, or
+            # nobody ever takes it out.
+            state.status = AgentStatus.WORKING
             if state.started_at is None:
                 state.started_at = now
             state.finished_at = None
@@ -352,6 +375,10 @@ class AgentRegistry:
             return [state]
 
         if kind == "finished":
+            # A background job that was never seen running has nothing to
+            # finish: OpenCode says the same of every command it waited for.
+            if event.kind is AgentKind.WORKFLOW and event.agent_id not in self._agents:
+                return []
             state = self._upsert(event, now)
             state.status = AgentStatus.FINISHED
             state.finished_at = now
@@ -365,6 +392,10 @@ class AgentRegistry:
             return [state]
 
         if kind == "removed":
+            # An agent that is not in the pool has nothing to leave: a
+            # session that is deleted a week later must not walk in first.
+            if event.agent_id not in self._agents:
+                return []
             state = self._upsert(event, now)
             # The character walks out through the gate, so the record is kept
             # until the scene acknowledges the exit or the grace period ends.
@@ -375,6 +406,9 @@ class AgentRegistry:
             if event.detail:
                 state.detail = event.detail
             return [state]
+
+        if kind == "facts":
+            return self._learn(event)
 
         if kind == "note":
             # A subagent is born from SubagentStart or the disk, never from a
@@ -406,6 +440,9 @@ class AgentRegistry:
         tokens_in: Optional[int] = None,
         tokens_out: Optional[int] = None,
         tokens_total: Optional[int] = None,
+        effort: Optional[str] = None,
+        description: Optional[str] = None,
+        subagent_type: Optional[str] = None,
     ) -> Optional[AgentState]:
         """Write the facts the disk knows and the hooks do not carry.
 
@@ -424,6 +461,9 @@ class AgentRegistry:
             ("tokens_in", tokens_in),
             ("tokens_out", tokens_out),
             ("tokens_total", tokens_total),
+            ("effort", effort),
+            ("description", description),
+            ("subagent_type", subagent_type),
         ):
             if value is None:
                 continue
@@ -431,6 +471,40 @@ class AgentRegistry:
                 setattr(state, name, value)
                 changed = True
         return state if changed else None
+
+    def _learn(self, event: AgentEvent) -> List[AgentState]:
+        """Write what an event knows about an agent, and nothing else.
+
+        A title or a token count is not a sign of life: it may arrive long
+        after the turn is over. So it does not bring an agent into the
+        pool, does not wake it up, does not keep it from being swept, and
+        does not answer a question the agent is still waiting on.
+        """
+        state = self._agents.get(event.agent_id)
+        if state is None:
+            return []
+        changed = (
+            self.refresh_facts(
+                state.id,
+                model=event.model,
+                effort=event.effort,
+                tokens_in=event.tokens_in,
+                tokens_out=event.tokens_out,
+                tokens_total=event.tokens_total,
+                description=event.description,
+                subagent_type=event.subagent_type,
+            )
+            is not None
+        )
+        if event.label and not is_placeholder(event.label) and event.label != state.label:
+            state.label = event.label
+            changed = True
+        if event.cwd and state.cwd is None:
+            state.cwd = event.cwd
+            changed = True
+        if changed and state.kind is AgentKind.SESSION and state.session_id:
+            self._session_names[state.session_id] = state._name(project_of(state.cwd), None)
+        return [state] if changed else []
 
     def _upsert(self, event: AgentEvent, now: float) -> AgentState:
         state = self._agents.get(event.agent_id)
@@ -549,7 +623,10 @@ class AgentRegistry:
 
             if (
                 state.status is AgentStatus.IDLE
-                and state.kind is AgentKind.SESSION
+                and (
+                    state.kind is AgentKind.SESSION
+                    or state.harness not in ENDED_BY_THEIR_DISK
+                )
                 and idle_for > self._session_ttl_s
             ):
                 state.status = AgentStatus.LEAVING

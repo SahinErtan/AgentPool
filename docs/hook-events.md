@@ -94,9 +94,19 @@ bus and a handful of hooks. The plugin (`plugin/opencode/agentpool.ts`)
 forwards what it sees to `http://127.0.0.1:38000/ingest/opencode`, and
 the backend turns it into the same events.
 
+The shapes below were captured from OpenCode **2.7.0** and agree with the types
+it publishes (`@opencode/schema`). The payload of an event is in `data`.
+
 The plugin **forwards, it does not interpret**. It keeps what it learned
-about a session — its folder, its title, its agent, its model — and sends
-it with every delivery, so the backend does not have to ask for it.
+about a session — its folder, its title, its agent, its model, its parent —
+and sends it with every delivery, so the backend does not have to ask for it.
+What the bus did not say, because the session is older than the plugin, it
+asks OpenCode for once, with `ctx.session.get`. The parent matters most:
+without it a subagent looks like a session, and is drawn twice.
+
+The deliveries are sent **one after the other**. A turn can be over in a tenth
+of a second, and an end that overtakes its beginning leaves an agent in the
+pool that works for ever.
 
 ### The shape of the plugin
 
@@ -124,11 +134,10 @@ The package `@opencode/plugin` is provided by OpenCode itself, and
 plugin file is also bundled by the test suite, and a file that reaches
 for a package the test cannot resolve is a file that cannot be tested.
 
-The names of the events the plugin listens to are the ones the server
-knows: `session.created`, `session.updated`, `session.idle`,
-`session.deleted`, `session.error`, `session.status`, `message.updated`
-and `permission.asked`. A name the server does not know is ignored with
-a warning, and a warning on every start is noise.
+A name the server does not know is ignored with a warning in its log. The
+opposite is silent, and worse: `session.idle` and `session.status` are names
+the server still knows and never sends. To see what is really on the bus,
+subscribe without `types` in a small plugin and write everything down.
 
 ### The pool comes up by itself
 
@@ -149,12 +158,16 @@ the plugin waits half a minute between two attempts.
 | What the plugin sends | What the backend does |
 |---|---|
 | `event` — `session.created` | A session appears. A child session is a subagent, and it takes the lane of its parent. |
-| `event` — `session.updated` | The facts of the session change: the title, the agent, the model. The state of the session is left alone — it is not a new arrival and not a new state. |
-| `event` — `session.status` | The session starts working (`busy`) or is quiet. |
-| `event` — `session.idle` | The turn is done. The character climbs out of the pool. |
-| `event` — `session.deleted` | The session is closed. The character walks out through the gate. |
-| `event` — `permission.asked`, `question.asked` | OpenCode wants attention. The agent is marked as waiting. |
-| `event` — `message.updated` | The tokens of the turn are written down. |
+| `event` — `session.execution.started` | The session starts working. |
+| `event` — `session.execution.succeeded`, `.failed`, `.interrupted` | The turn is done, and why. The character climbs out of the pool. |
+| `event` — `session.renamed`, `session.agent.selected`, `session.model.selected`, `session.step.started` | The facts of the session change. Its state is left alone. |
+| `event` — `session.step.ended` | The tokens of the last answer. |
+| `event` — `session.usage.updated` | The tokens of the whole session. |
+| `event` — `session.deleted`, `session.archived` | The session is put away. The character walks out through the gate. |
+| `event` — `permission.asked`, `form.created` | OpenCode wants an answer. The agent raises its hand, a subagent as well. |
+| `event` — `permission.replied`, `form.replied`, `form.cancelled` | It was answered. The hand goes down. |
+| `event` — `experimental.job.updated` | A background job started or ended. A subagent is a job as well, and is ignored here: its own session speaks for it. A command that was waited for is only ever `completed`, and is ignored too. The name is experimental in OpenCode, so look here first when the jobs stop showing. |
+| `job.alive` | The job still runs. Sent every half minute. |
 | `chat.message` | The session starts working. Its prompt is the text of the message. |
 | `tool.execute.before` | A tool is about to run. The summary says what it does. |
 | `tool.execute.after` | The tool is done. |
@@ -168,7 +181,8 @@ the plugin waits half a minute between two attempts.
 | the tokens of a turn | the transcript | `tokens` = `{input, output, reasoning, cache: {read, write}}` |
 | the subagent's kind | `agent_type` | `agent` — the name of the agent the subagent runs as |
 | a subagent | the `Agent` tool | a **child session**, with `parentID` |
-| the folder | `cwd` | `directory` |
+| the folder | `cwd` | `location.directory` |
+| the tools | `Bash`, `Read`, `Agent`, … | `shell`, `read`, `subagent`, …; the bridge translates them, so that a view has to know one set of names only |
 
 The tokens of OpenCode are counted in three parts: the ones that were
 sent, the ones that came from the cache and the ones that were written to

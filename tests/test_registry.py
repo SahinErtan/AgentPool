@@ -885,3 +885,63 @@ def test_a_fact_that_did_not_change_says_nothing():
     )
     assert registry.refresh_facts("session:s1", model="claude-opus-5-5") is None
     assert registry.refresh_facts("session:unknown", model="claude-opus-5-5") is None
+
+
+def test_a_prompt_on_the_way_to_the_gate_turns_the_session_back():
+    """A session that is asked something while it leaves is not leaving.
+
+    It used to stay "leaving" and lose its deadline, so it stood at the gate
+    for ever while it worked.
+    """
+    now = [1000.0]
+    registry = AgentRegistry(clock=lambda: now[0])
+    registry.apply(session_event("started", AgentStatus.WORKING))
+    now[0] += 100.0
+    registry.sweep()
+    now[0] += 1000.0
+    registry.sweep()
+    assert registry.get("session:s1").status is AgentStatus.LEAVING
+
+    now[0] += 5.0
+    registry.apply(session_event("started", AgentStatus.WORKING))
+    state = registry.get("session:s1")
+    assert state.status is AgentStatus.WORKING
+    assert state.leaving_deadline is None
+
+
+def test_the_end_of_an_unknown_session_does_not_bring_it_in():
+    registry = AgentRegistry()
+    assert registry.apply(session_event("removed", AgentStatus.REMOVED)) == []
+    assert registry.snapshot() == []
+
+
+def test_a_quiet_claude_code_subagent_is_left_to_its_disk():
+    """The reconciler ends it: its file says whether it is still going."""
+    now = [1000.0]
+    registry = AgentRegistry(clock=lambda: now[0])
+    registry.apply(
+        AgentEvent.new(
+            type="spawned",
+            agent_id="sub:a",
+            kind=AgentKind.SUBAGENT,
+            session_id="s1",
+            parent_id="session:s1",
+            status=AgentStatus.WORKING,
+        )
+    )
+    now[0] += 100.0
+    registry.sweep()
+    now[0] += 5000.0
+    registry.sweep()
+    assert registry.get("sub:a").status is AgentStatus.IDLE
+
+
+def session_event(type: str, status: AgentStatus) -> AgentEvent:
+    return AgentEvent.new(
+        type=type,
+        agent_id="session:s1",
+        kind=AgentKind.SESSION,
+        session_id="s1",
+        parent_id=None,
+        status=status,
+    )

@@ -85,8 +85,8 @@ test('nothing switches before 6 s of showing, however long the candidate is held
 
 const SESSION = 'session-1';
 
-function agent(patch: Partial<AgentView> = {}): Pick<AgentView, 'kind' | 'session_id' | 'last_event_at' | 'status'> {
-  return { kind: 'session', session_id: SESSION, last_event_at: 1000, status: 'working', ...patch };
+function agent(patch: Partial<AgentView> = {}): Pick<AgentView, 'id' | 'kind' | 'session_id' | 'last_event_at' | 'status'> {
+  return { id: `session:${SESSION}`, kind: 'session', session_id: SESSION, last_event_at: 1000, status: 'working', ...patch };
 }
 
 function event(type: string, ts: number, patch: Partial<SessionEventView> = {}): SessionEventView {
@@ -106,7 +106,12 @@ test('another session\'s question does not count', () => {
 });
 
 test('a sub-agent does not ask the person by itself', () => {
-  assert.equal(needsYou(agent({ kind: 'subagent' }), [event('permission', 1010)], 1020), false);
+  assert.equal(needsYou(agent({ id: 'sub:abc123', kind: 'subagent' }), [event('permission', 1010)], 1020), false);
+});
+
+test('a sub-agent that is a session of its own asks for itself', () => {
+  const own = agent({ id: `oc:sub:${SESSION}`, kind: 'subagent' });
+  assert.equal(needsYou(own, [event('permission', 1010)], 1020), true);
 });
 
 test('a question older than 15 minutes does not count', () => {

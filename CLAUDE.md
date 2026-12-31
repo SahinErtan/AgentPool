@@ -65,7 +65,8 @@ frontend/src/scene/pool3d/  the pixels (Three.js, WebGL2)
   (`frontend/src/state/store.ts`) in its frame loop; React only draws the panels.
 - **The WebSocket may die.** The client reconnects with a backoff and falls back to polling
   `/api/state` while there is no socket (`frontend/src/net/`).
-- The registry is the truth; the reconciler re-reads `~/.claude` every 30 s as a safety net for
+- The registry is the truth; the reconciler re-reads `~/.claude` (and every other
+  `CLAUDE_CONFIG_DIR` a hook came from) and OpenCode's database every 30 s as a safety net for
   hooks that never arrived, and obeys the disk in both directions. The pool shows *now*, not a
   museum of the week.
 

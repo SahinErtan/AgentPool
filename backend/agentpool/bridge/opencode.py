@@ -11,8 +11,9 @@ The module has two halves and they do not know each other:
 Both halves know nothing about the pool. The bridge stays scene-agnostic:
 OpenCode is a *source*, not a scene.
 
-The payloads were captured from OpenCode v2 (``@opencode-ai/plugin``
-1.18.10). The plugin sends what it sees; this module decides what it means.
+The payloads were captured from a running OpenCode 2.7.0, and they agree with
+the types it publishes (``@opencode/schema`` 2.7.0). The plugin sends what it
+sees; this module decides what it means.
 """
 
 from __future__ import annotations
@@ -38,10 +39,17 @@ HARNESS = "opencode"
 #: other in the registry.
 PREFIX = "oc"
 
-#: How long a session that OpenCode has not touched is still considered
-#: alive by the reader. OpenCode keeps every session it ever ran, so the
-#: reader has to decide which of them are still going.
-LIVE_WINDOW_S = 300.0
+#: How long a session that says it is busy is believed. A server that is
+#: killed in the middle of a turn never writes the end of it, and the row
+#: says "busy" for ever. This is as long as the sweeper waits for a silent
+#: session: what the sweeper took out must not come back from the disk.
+BUSY_WINDOW_S = 900.0
+
+#: How long the bus has to be silent about an agent before the database may
+#: say that its turn is over. The events and the rows are written a moment
+#: apart, and a turn that has just begun still has the end of the last one
+#: in its row.
+QUIET_S = 30.0
 
 
 def session_agent_id(session_id: str) -> str:
@@ -52,6 +60,11 @@ def session_agent_id(session_id: str) -> str:
 def sub_agent_id(session_id: str) -> str:
     """The agent id of an OpenCode child session (a subagent)."""
     return f"{PREFIX}:sub:{session_id}"
+
+
+def job_agent_id(job_id: str) -> str:
+    """The agent id of a background job of OpenCode."""
+    return f"{PREFIX}:job:{job_id}"
 
 
 # -- the facts of a session -------------------------------------------
@@ -126,23 +139,6 @@ def _int(value: Any) -> int:
     return 0
 
 
-def _text_of(parts: Any) -> str:
-    """The text of a message, from the parts of it.
-
-    A message is a list of parts: text, a file, a tool call. Only the
-    text is what the person asked.
-    """
-    if not isinstance(parts, list):
-        return ""
-    chunks: List[str] = []
-    for part in parts:
-        if not isinstance(part, dict):
-            continue
-        if part.get("type") == "text" and isinstance(part.get("text"), str):
-            chunks.append(part["text"])
-    return "\n".join(chunks).strip()
-
-
 # -- the tools --------------------------------------------------------
 
 #: The longest a summary of what an agent does may be, the same limit the
@@ -151,11 +147,34 @@ ACTIVITY_LIMIT = 60
 
 _FILE_TOOLS = frozenset({"read", "write", "edit", "patch", "multiedit"})
 
+#: The tools of OpenCode under the names the shared model has for them. The
+#: views read the kind of work from the tool name, and they must not have to
+#: know the words of every source: a tool that is not here keeps its own.
+_SHARED_TOOLS = {
+    "bash": "Bash",
+    "shell": "Bash",
+    "read": "Read",
+    "write": "Write",
+    "edit": "Edit",
+    "patch": "Edit",
+    "multiedit": "MultiEdit",
+    "grep": "Grep",
+    "glob": "Glob",
+    "list": "LS",
+    "webfetch": "WebFetch",
+    "websearch": "WebSearch",
+    "todowrite": "TodoWrite",
+    "task": "Agent",
+    "subagent": "Agent",
+    "question": "AskUserQuestion",
+}
+
 #: How the tools of OpenCode are named for a person. OpenCode calls them
 #: in lower case — "bash", "read" — and the pool has always shown the
 #: name the way it is written elsewhere.
 _TOOL_NAMES = {
     "bash": "Bash",
+    "shell": "Bash",
     "read": "Read",
     "write": "Write",
     "edit": "Edit",
@@ -164,6 +183,8 @@ _TOOL_NAMES = {
     "glob": "Glob",
     "list": "List",
     "webfetch": "WebFetch",
+    "websearch": "WebSearch",
+    "question": "Question",
     "todowrite": "Todo",
     "task": "Subagent",
     "subagent": "Subagent",
@@ -207,7 +228,7 @@ def summarize_tool(tool_name: Optional[str], args: Any) -> Optional[str]:
     name = tool_name.lower()
     label = _TOOL_NAMES.get(name, tool_name)
 
-    if name == "bash":
+    if name in {"bash", "shell"}:
         command = _first_line(args.get("command"))
         summary = f"Bash: {command}" if command else "Bash"
     elif name in _FILE_TOOLS:
@@ -223,6 +244,9 @@ def summarize_tool(tool_name: Optional[str], args: Any) -> Optional[str]:
         url = str(args.get("url") or "")
         host = url.split("//", 1)[-1].split("/", 1)[0] if "//" in url else ""
         summary = f"WebFetch: {host}" if host else label
+    elif name == "websearch":
+        query = " ".join(str(args.get("query") or "").split())
+        summary = f"WebSearch: {query}" if query else label
     elif name in {"task", "subagent"}:
         description = " ".join(str(args.get("description") or "").split())
         summary = f"Subagent: {description}" if description else label
@@ -236,55 +260,34 @@ def summarize_tool(tool_name: Optional[str], args: Any) -> Optional[str]:
 # -- the normaliser ---------------------------------------------------
 
 
-def _session_facts(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """What the payload knows about the session it is about.
+def _facts_of(info: Any) -> Dict[str, Any]:
+    """The facts a session's own record or one of its events carries.
 
-    The plugin sends what it has learned about the session, so the
-    backend does not have to ask the disk for it.
-
-    The parent's own parent is sent as well: it is the only way to tell
-    whether the parent of a subagent is a session or another subagent,
-    and the answer decides the name the parent gets in the pool.
+    The record of a session and the event that creates it have the same
+    names for the same things, except that the event calls the session
+    ``sessionID``. A fact that is not there is ``None``.
     """
-    session = payload.get("session")
-    facts: Dict[str, Any] = {}
-    if isinstance(session, dict):
-        facts["id"] = session.get("id")
-        facts["directory"] = session.get("directory")
-        facts["title"] = session.get("title")
-        facts["agent"] = session.get("agent")
-        facts["model"] = session.get("model")
-        facts["parent_id"] = session.get("parentID") or session.get("parent_id")
-        facts["parent_parent_id"] = (
-            session.get("parentParentID") or session.get("parent_parent_id")
-        )
-    else:
-        facts["id"] = payload.get("session_id")
-    return facts
-
-
-def _event_info(event: Dict[str, Any]) -> Dict[str, Any]:
-    """The session information an event carries, when it carries one."""
-    properties = event.get("properties")
-    if not isinstance(properties, dict):
+    if not isinstance(info, dict):
         return {}
-    info = properties.get("info")
-    return info if isinstance(info, dict) else {}
+    location = info.get("location")
+    folder = location.get("directory") if isinstance(location, dict) else None
+    return {
+        "id": info.get("id") or info.get("sessionID"),
+        "directory": info.get("directory") or folder,
+        "title": info.get("title"),
+        "agent": info.get("agent"),
+        "model": info.get("model"),
+        "parent_id": info.get("parentID"),
+        # The parent's own parent: it is the only way to tell whether the
+        # parent of a subagent is a session or another subagent, and the
+        # answer decides the name the parent gets in the pool.
+        "parent_parent_id": info.get("parentParentID"),
+    }
 
 
-def _info_facts(info: Dict[str, Any], fallback: Dict[str, Any]) -> Dict[str, Any]:
-    """The facts of a session, from its own information or from the plugin."""
-    facts = dict(fallback)
-    if not info:
-        return facts
-    facts["id"] = info.get("id") or facts.get("id")
-    facts["directory"] = info.get("directory") or facts.get("directory")
-    facts["title"] = info.get("title") or facts.get("title")
-    facts["agent"] = info.get("agent") or facts.get("agent")
-    facts["model"] = info.get("model") or facts.get("model")
-    facts["parent_id"] = info.get("parentID") or info.get("parent_id") or facts.get("parent_id")
-    facts["parent_parent_id"] = facts.get("parent_parent_id")
-    return facts
+def _merged(known: Dict[str, Any], news: Dict[str, Any]) -> Dict[str, Any]:
+    """The facts that were known, with the news written over them."""
+    return {**known, **{name: value for name, value in news.items() if value}}
 
 
 def _session_event(
@@ -334,6 +337,10 @@ def _session_event(
             label = str(facts.get("agent")) if facts.get("agent") else None
         else:
             label = _title_label(facts)
+    if is_sub and description is None:
+        # OpenCode gives a child session the task it was started for as its
+        # title, and the task is what names a subagent.
+        description = _title_label(facts)
 
     return AgentEvent.new(
         type=type,
@@ -358,184 +365,238 @@ def _session_event(
     )
 
 
+#: The events that end a turn. OpenCode keeps a session for ever and never
+#: says that it was closed, so the end of the turn is the end that counts:
+#: the same moment Claude Code calls ``Stop``.
+_TURN_ENDS = frozenset(
+    {
+        "session.execution.succeeded",
+        "session.execution.failed",
+        "session.execution.interrupted",
+    }
+)
+
+#: The events that only say something about a session.
+_FACTS = frozenset(
+    {
+        "session.renamed",
+        "session.agent.selected",
+        "session.model.selected",
+        "session.step.started",
+        "session.step.ended",
+        "session.usage.updated",
+    }
+)
+
+#: The events that say a question was answered, one way or the other.
+_ANSWERS = frozenset({"permission.replied", "form.replied", "form.cancelled"})
+
+
+def _end_detail(kind: str, data: Dict[str, Any]) -> Optional[str]:
+    """Why a turn ended, when it did not simply succeed."""
+    if kind == "session.execution.failed":
+        error = data.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        return _clip(str(message or "failed"), 120)
+    if kind == "session.execution.interrupted":
+        return _clip(f"interrupted: {data.get('reason') or 'unknown'}", 120)
+    return None
+
+
+def _question_of(form: Dict[str, Any]) -> str:
+    """What a form asks the person: its first question, or its title."""
+    fields = form.get("fields")
+    first = fields[0] if isinstance(fields, list) and fields else None
+    asked = first.get("description") if isinstance(first, dict) else None
+    return str(asked or form.get("title") or "a question")
+
+
+def _normalize_event(event: Dict[str, Any], facts: Dict[str, Any]) -> List[Any]:
+    """The events of the shared model one event of the bus means."""
+    kind = event.get("type")
+    data = event.get("data")
+    if not isinstance(kind, str) or not isinstance(data, dict):
+        return []
+    if kind == "experimental.job.updated":
+        return _normalize_job(data.get("info"), facts)
+    form = data.get("form") if isinstance(data.get("form"), dict) else {}
+    session_id = data.get("sessionID") or form.get("sessionID")
+    if not session_id:
+        return []
+    facts = {**facts, "id": str(session_id)}
+
+    if kind == "session.created":
+        facts = _merged(facts, _facts_of(data))
+        return [
+            _session_event(
+                facts,
+                type="spawned",
+                status=AgentStatus.IDLE,
+                detail=_base_name(facts.get("directory")) or None,
+            )
+        ]
+
+    if kind == "session.execution.started":
+        return [_session_event(facts, type="started", status=AgentStatus.WORKING)]
+
+    if kind in _TURN_ENDS:
+        return [
+            _session_event(
+                facts,
+                type="finished",
+                status=AgentStatus.FINISHED,
+                detail=_end_detail(kind, data),
+            )
+        ]
+
+    if kind in {"session.deleted", "session.archived"}:
+        return [_session_event(facts, type="removed", status=AgentStatus.REMOVED)]
+
+    if kind in _FACTS:
+        numbers: Dict[str, Optional[int]] = {}
+        if kind == "session.step.ended":
+            # One step is one answer of the model: the last turn's numbers.
+            numbers = _tokens(data.get("tokens"))
+            numbers.pop("tokens_total")
+        elif kind == "session.usage.updated":
+            # The usage is the sum of the whole session.
+            numbers = {"tokens_total": _tokens(data.get("tokens"))["tokens_total"]}
+        return [
+            _session_event(
+                _merged(facts, _facts_of(data)),
+                type="facts",
+                status=AgentStatus.IDLE,
+                extra=numbers,
+            )
+        ]
+
+    if kind == "permission.asked":
+        action = str(data.get("action") or "")
+        resources = data.get("resources")
+        first = str(resources[0]) if isinstance(resources, list) and resources else ""
+        label = _TOOL_NAMES.get(action.lower(), action) or "permission"
+        return [_asked("permission", facts, f"{label}: {first}" if first else label, event)]
+
+    if kind == "form.created":
+        return [_asked("notification", facts, _question_of(form), event)]
+
+    if kind in _ANSWERS:
+        # The session goes on with what it was doing, and that is news: the
+        # tool it asked for may run for minutes before anything else is said.
+        return [_session_event(facts, type="note", status=AgentStatus.WORKING)]
+
+    return []
+
+
+def _normalize_job(job: Any, facts: Dict[str, Any], *, alive: bool = False) -> List[Any]:
+    """The event one background job means.
+
+    ``facts`` are the ones of the session that started the job. A subagent is
+    a job as well, but it has a session of its own and is in the pool as that
+    session: it is left out here, or one agent would be drawn twice.
+    """
+    if not isinstance(job, dict) or job.get("kind") == "subagent":
+        return []
+    job_id = job.get("id")
+    owner = job.get("sessionID") or facts.get("id")
+    running = job.get("status") == "running"
+    if not job_id or not owner or (alive and not running):
+        return []
+
+    kind = str(job.get("kind") or "task")
+    shell = kind == "shell"
+    title = _first_line(job.get("title")) or _first_line(job.get("command"))
+    outcome = job.get("status")
+    owner_id = sub_agent_id if facts.get("parent_id") else session_agent_id
+    return [
+        AgentEvent.new(
+            type="alive" if alive else "started" if running else "finished",
+            agent_id=job_agent_id(str(job_id)),
+            kind=AgentKind.WORKFLOW,
+            session_id=str(owner),
+            parent_id=owner_id(str(owner)),
+            status=AgentStatus.WORKING if running else AgentStatus.FINISHED,
+            label=kind,
+            detail=None if running or outcome == "completed" else str(outcome),
+            description=_clip(title, 120) or None,
+            activity=summarize_tool(kind, job) if shell and running else None,
+            tool_name=_SHARED_TOOLS["shell"] if shell and running else None,
+            cwd=facts.get("directory"),
+            harness=HARNESS,
+        )
+    ]
+
+
+def _asked(
+    type: str, facts: Dict[str, Any], detail: str, event: Dict[str, Any]
+) -> SessionEvent:
+    """A session that is waiting for the person."""
+    return SessionEvent.new(
+        type=type,
+        session_id=str(facts["id"]),
+        detail=_clip(detail, 200),
+        harness=HARNESS,
+        raw=dict(event),
+    )
+
+
 def normalize(payload: Dict[str, Any]) -> List[Any]:
     """Turn one OpenCode payload into zero or more events.
 
-    The payload is what the plugin sends: which hook fired, and what it
-    saw. The events are the ones the shared model knows.
+    The payload is what the plugin sends: which hook fired, what it saw, and
+    what it knows about the session. The events are the ones the shared
+    model knows.
     """
     if not isinstance(payload, dict):
         return []
 
     hook = payload.get("hook")
-    hook = hook if isinstance(hook, str) else ""
-    facts = _session_facts(payload)
-    events: List[Any] = []
+    facts = _facts_of(payload.get("session"))
 
     if hook == "event":
         event = payload.get("event")
-        if not isinstance(event, dict):
-            return events
-        kind = event.get("type")
-        properties = event.get("properties") if isinstance(event.get("properties"), dict) else {}
-        session_id = str(properties.get("sessionID") or facts.get("id") or "")
-        facts = _info_facts(_event_info(event), facts)
-        facts["id"] = session_id or facts.get("id")
+        return _normalize_event(event, facts) if isinstance(event, dict) else []
 
-        if kind == "session.created":
-            facts_session = dict(facts)
-            facts_session["id"] = session_id
-            events.append(
-                _session_event(
-                    facts_session,
-                    type="spawned",
-                    status=AgentStatus.IDLE,
-                    detail=_base_name(facts_session.get("directory")) or None,
-                )
-            )
-            return events
+    if hook == "job.alive":
+        return _normalize_job(payload.get("job"), facts, alive=True)
 
-        if kind == "session.updated":
-            # The session is told about again: its title, its agent, its
-            # model or its tokens changed. It is not a new arrival and it
-            # is not a new state — a working session must not be pushed
-            # back onto its lounger because its title changed.
-            facts_session = dict(facts)
-            facts_session["id"] = session_id
-            events.append(
-                _session_event(
-                    facts_session,
-                    type="note",
-                    status=AgentStatus.IDLE,
-                    detail=_base_name(facts_session.get("directory")) or None,
-                )
-            )
-            return events
-
-        if kind == "session.idle":
-            facts["id"] = session_id
-            events.append(
-                _session_event(facts, type="finished", status=AgentStatus.FINISHED)
-            )
-            return events
-
-        if kind == "session.deleted":
-            facts["id"] = session_id
-            events.append(
-                _session_event(facts, type="removed", status=AgentStatus.REMOVED)
-            )
-            return events
-
-        if kind == "session.error":
-            facts["id"] = session_id
-            error = properties.get("error")
-            detail = error.get("name") if isinstance(error, dict) else None
-            events.append(
-                _session_event(
-                    facts,
-                    type="note",
-                    status=AgentStatus.WORKING,
-                    detail=str(detail)[:120] if detail else None,
-                )
-            )
-            return events
-
-        if kind == "session.status":
-            facts["id"] = session_id
-            status = properties.get("status")
-            # The status is an object with a type in the newer versions
-            # and a word in the older ones. Both are read, so a version
-            # that writes it differently does not make every session look
-            # quiet.
-            if isinstance(status, dict):
-                busy = status.get("type") == "busy"
-            else:
-                busy = str(status or "").strip().lower() == "busy"
-            events.append(
-                _session_event(
-                    facts,
-                    type="started" if busy else "note",
-                    status=AgentStatus.WORKING if busy else AgentStatus.IDLE,
-                )
-            )
-            return events
-
-        if kind in {"permission.asked", "permission.replied", "question.asked"}:
-            detail = properties.get("permission") or properties.get("question")
-            events.append(
-                SessionEvent.new(
-                    type="permission",
-                    session_id=session_id,
-                    detail=str(detail)[:200] if detail else str(kind),
-                    harness=HARNESS,
-                    raw=dict(payload),
-                )
-            )
-            return events
-
-        if kind == "message.updated":
-            info = properties.get("info")
-            if not isinstance(info, dict):
-                return events
-            facts["id"] = str(info.get("sessionID") or session_id)
-            tokens = _tokens(info.get("tokens"))
-            events.append(
-                _session_event(
-                    facts,
-                    type="note",
-                    status=AgentStatus.WORKING,
-                    extra=tokens,
-                )
-            )
-            return events
-
-        return events
+    session_id = payload.get("session_id") or facts.get("id")
+    if not session_id:
+        return []
+    facts["id"] = str(session_id)
 
     if hook == "chat.message":
-        message = payload.get("message")
         text = payload.get("prompt")
-        if not isinstance(text, str) or not text:
-            text = _text_of(payload.get("parts"))
-        if not text and isinstance(message, dict):
-            text = _text_of(message.get("parts"))
-        facts["id"] = str(payload.get("session_id") or facts.get("id") or "")
-        model = facts.get("model")
-        if isinstance(payload.get("model"), dict):
-            model = payload["model"]
-            facts["model"] = model
-        events.append(
+        text = text if isinstance(text, str) else ""
+        return [
             _session_event(
                 facts,
                 type="started",
                 status=AgentStatus.WORKING,
                 detail=text[:120] or None,
-                prompt=(text[:200] or None),
-                label=_title_label(facts),
+                prompt=text[:200] or None,
             )
-        )
-        return events
+        ]
 
     if hook in {"tool.execute.before", "tool.execute.after"}:
-        tool = payload.get("tool")
-        call_id = payload.get("callID") or payload.get("call_id")
-        facts["id"] = str(payload.get("session_id") or facts.get("id") or "")
-        args = payload.get("args")
+        tool = str(payload.get("tool") or "") or None
+        call_id = payload.get("callID")
+        shared = _SHARED_TOOLS.get(tool.lower(), tool) if tool else None
+        detail = payload.get("status") or shared
         before = hook == "tool.execute.before"
-        detail = payload.get("title") or payload.get("status") or tool
-        events.append(
+        return [
             _session_event(
                 facts,
                 type="note",
                 status=AgentStatus.WORKING,
                 detail=str(detail)[:120] if detail else None,
-                tool_name=str(tool) if tool else None,
+                tool_name=shared,
                 tool_use_id=str(call_id) if call_id else None,
-                activity=summarize_tool(str(tool) if tool else None, args) if before else None,
+                activity=summarize_tool(tool, payload.get("args")) if before else None,
             )
-        )
-        return events
+        ]
 
-    return events
+    return []
 
 
 def _title_label(facts: Dict[str, Any]) -> Optional[str]:
@@ -584,10 +645,10 @@ def _seconds(value: Any) -> float:
 
 
 def read_sessions(db_path: Path) -> Optional[List[Dict[str, Any]]]:
-    """The live sessions of OpenCode, read from its database.
+    """Every session of OpenCode, read from its database.
 
     ``None`` means the database could not be read. That is not the same
-    as an empty list: an empty list says there are no live sessions,
+    as an empty list: an empty list says there are no sessions,
     ``None`` says that nothing is known — and the caller must not throw
     every agent away on the word of a database it could not open.
     """
@@ -616,11 +677,14 @@ def read_sessions(db_path: Path) -> Optional[List[Dict[str, Any]]]:
                 "model",
                 "tokens_input",
                 "tokens_output",
+                "tokens_reasoning",
                 "tokens_cache_read",
+                "tokens_cache_write",
                 "time_created",
                 "time_updated",
                 "time_idle",
                 "time_busy",
+                "idle_outcome",
             )
             if name in columns
         ]
@@ -654,20 +718,23 @@ def read_sessions(db_path: Path) -> Optional[List[Dict[str, Any]]]:
                 "title": item.get("title"),
                 "agent": item.get("agent"),
                 "model": model if isinstance(model, dict) else None,
-                "tokens_total": _int(item.get("tokens_input"))
-                + _int(item.get("tokens_output"))
-                + _int(item.get("tokens_cache_read")),
+                # Every part is counted, as it is in the events: a total
+                # that is read and a total that is heard must agree.
+                "tokens_total": sum(
+                    _int(item.get(name)) for name in wanted if name.startswith("tokens_")
+                ),
                 "updated_at": _seconds(item.get("time_updated")),
                 "created_at": _seconds(item.get("time_created")),
                 "busy_at": _seconds(item.get("time_busy")),
                 "idle_at": _seconds(item.get("time_idle")),
+                "outcome": item.get("idle_outcome"),
             }
         )
     return sessions
 
 
 def read_sessions_api(timeout: float = 5.0) -> Optional[List[Dict[str, Any]]]:
-    """The live sessions of OpenCode, read from its server.
+    """The sessions of OpenCode, read from its server.
 
     The counterpart of ``claude agents --json``: the machine interface
     OpenCode sanctions. It is the fallback for the database, and it is
@@ -675,7 +742,7 @@ def read_sessions_api(timeout: float = 5.0) -> Optional[List[Dict[str, Any]]]:
     """
     try:
         result = subprocess.run(
-            ["opencode", "api", "GET", "/session"],
+            ["opencode", "api", "session.list"],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -689,42 +756,30 @@ def read_sessions_api(timeout: float = 5.0) -> Optional[List[Dict[str, Any]]]:
         data = json.loads(result.stdout or "null")
     except ValueError:
         return None
-    items = data
-    if isinstance(data, dict):
-        items = data.get("data") or data.get("sessions") or []
+    items = data.get("data") if isinstance(data, dict) else data
     if not isinstance(items, list):
         return None
     sessions: List[Dict[str, Any]] = []
-    now = time.time()
     for item in items:
-        if not isinstance(item, dict):
+        facts = _facts_of(item)
+        if not facts.get("id"):
             continue
-        session_id = item.get("id") or item.get("sessionID")
-        if not session_id:
-            continue
-        model = item.get("model")
-        time_info = item.get("time") if isinstance(item.get("time"), dict) else {}
-        tokens = item.get("tokens") if isinstance(item.get("tokens"), dict) else {}
-        updated = _seconds(time_info.get("updated"))
-        # The server does not say whether a session is busy. A session that
-        # was touched a moment ago is working; one that has been quiet for
-        # a while is not.
-        working = bool(updated) and (now - updated) <= 60.0
+        model = facts["model"]
+        moments = item.get("time") if isinstance(item.get("time"), dict) else {}
         sessions.append(
             {
-                "session_id": session_id,
-                "parent_id": item.get("parentID") or item.get("parent_id"),
-                "cwd": item.get("directory"),
-                "title": item.get("title"),
-                "agent": item.get("agent"),
+                "session_id": facts["id"],
+                "parent_id": facts["parent_id"],
+                "cwd": facts["directory"],
+                "title": facts["title"],
+                "agent": facts["agent"],
                 "model": model if isinstance(model, dict) else None,
-                "tokens_total": _int(tokens.get("input"))
-                + _int(tokens.get("output"))
-                + _int(tokens.get("cache", {}).get("read") if isinstance(tokens.get("cache"), dict) else 0),
-                "updated_at": updated,
-                "created_at": _seconds(time_info.get("created")),
-                "busy_at": updated if working else 0.0,
-                "idle_at": 0.0 if working else updated,
+                "tokens_total": _tokens(item.get("tokens"))["tokens_total"] or 0,
+                "updated_at": _seconds(moments.get("updated")),
+                "created_at": _seconds(moments.get("created")),
+                "busy_at": _seconds(moments.get("busy")),
+                "idle_at": _seconds(moments.get("idle")),
+                "outcome": item.get("outcome"),
             }
         )
     return sessions
@@ -744,31 +799,53 @@ def is_busy(session: Dict[str, Any]) -> bool:
     return busy > idle
 
 
+def _touched_at(session: Dict[str, Any]) -> float:
+    """The last moment OpenCode wrote something about a session."""
+    return max(
+        float(session.get("updated_at") or 0.0), float(session.get("busy_at") or 0.0)
+    )
+
+
 def live_sessions(
     sessions: Optional[List[Dict[str, Any]]],
     *,
     now: Optional[float] = None,
-    window_s: float = LIVE_WINDOW_S,
+    window_s: float = BUSY_WINDOW_S,
 ) -> Optional[List[Dict[str, Any]]]:
-    """The sessions that are still going.
+    """The sessions that are working.
 
-    OpenCode keeps every session it ever ran — this machine has hundreds
-    of them — so the reader has to say which ones are alive.
+    OpenCode keeps every session it ever ran — this machine has thousands
+    of them — and never says which of them somebody still has open. The
+    ones that work are the ones that are alive; a quiet one is history until
+    it is asked something again.
 
-    A session that is **working** is alive wherever it is: a long build
-    does not write to the database, and the work is still going. A
-    session that is **quiet** is alive only when it was touched a moment
-    ago; an old one is history, and the pool shows now, not a museum.
+    A long build does not write to the database, so a working session may
+    have an old row. It is believed for ``window_s``, and not for ever: a
+    server that was killed never writes that its sessions are done.
     """
     if sessions is None:
         return None
     now = now if now is not None else time.time()
-    live: List[Dict[str, Any]] = []
-    for session in sessions:
-        updated = float(session.get("updated_at") or 0.0)
-        if is_busy(session) or (now - updated) <= window_s:
-            live.append(session)
-    return live
+    return [
+        session
+        for session in sessions
+        if is_busy(session) and now - _touched_at(session) <= window_s
+    ]
+
+
+def _is_over(session: Dict[str, Any], state: "AgentState", now: float) -> bool:
+    """Whether the row says an agent in the pool is done, and may say so.
+
+    This is for the end that was never heard: the plugin was not loaded, or
+    the backend was down. A session that was created and never asked anything
+    has no end in its row, and it is left alone.
+    """
+    idle_at = float(session.get("idle_at") or 0.0)
+    if not idle_at or is_busy(session):
+        return False
+    if state.status not in (AgentStatus.WORKING, AgentStatus.IDLE):
+        return False
+    return idle_at >= state.last_event_at or now - state.last_event_at >= QUIET_S
 
 
 def read_all_sessions(
@@ -792,6 +869,35 @@ def read_all_sessions(
     return sessions
 
 
+def end_silent_jobs(registry: "AgentRegistry") -> List["AgentState"]:
+    """Finish the background jobs that nobody speaks for any more.
+
+    The plugin says every half minute that a job still runs, and it lives in
+    the server that runs it. A job that was silent for so long that the sweeper
+    took it for stalled has lost its server, or its end was not heard. The
+    database is not asked: the row of a job says "running" for ever when the
+    server is killed.
+    """
+    changed: List[Any] = []
+    for state in registry.snapshot():
+        if (
+            state.harness == HARNESS
+            and state.kind is AgentKind.WORKFLOW
+            and state.status is AgentStatus.IDLE
+        ):
+            event = AgentEvent.new(
+                type="finished",
+                agent_id=state.id,
+                kind=state.kind,
+                session_id=state.session_id,
+                parent_id=state.parent_id,
+                status=AgentStatus.FINISHED,
+                harness=HARNESS,
+            )
+            changed.extend(registry.apply(replace(event, source="reconcile")))
+    return changed
+
+
 def reconcile(
     registry: "AgentRegistry",
     sessions: Optional[List[Dict[str, Any]]],
@@ -800,60 +906,72 @@ def reconcile(
 ) -> List["AgentState"]:
     """Merge what OpenCode knows into the registry.
 
-    The same rule as the Claude Code reconciliation: the disk never undoes
-    what a hook already knows, and an agent that is not in the pool is not
-    brought back.
+    The bus tells the pool almost everything, and this is the net under it:
+
+    - a session that works and is not in the pool is brought in;
+    - an agent whose turn ended without the pool hearing it is finished;
+    - what the row knows about an agent in the pool is written on it.
+
+    A session that is quiet and not in the pool stays out: it has climbed out
+    already, and its next prompt brings it back. An agent that has no row is
+    left alone, because it may belong to a server with another database.
     """
     now = now if now is not None else time.time()
-    changed: List[Any] = []
-
     live = live_sessions(sessions, now=now)
-    if live is None:
+    if sessions is None or live is None:
         # Nothing is known: nothing is written, and nothing is taken away.
         return []
 
+    changed: List[Any] = []
+    working = {str(item.get("session_id")) for item in live}
     # The parent of every session, so a subagent's parent can be named
     # the right way: a session or another subagent.
-    parents = {
-        str(item.get("session_id")): item.get("parent_id")
-        for item in live
-        if item.get("session_id")
-    }
+    parents = {str(item.get("session_id")): item.get("parent_id") for item in sessions}
 
-    for session in live:
+    for session in sessions:
         session_id = str(session.get("session_id") or "")
         if not session_id:
             continue
         parent_id = session.get("parent_id")
         agent_id = sub_agent_id(session_id) if parent_id else session_agent_id(session_id)
-        disk_ts = float(session.get("updated_at") or 0.0)
-
         state = registry.get(agent_id)
-        if state is not None and state.last_event_at >= disk_ts:
+        busy = session_id in working
+        if state is None and not busy:
             continue
 
-        working = is_busy(session)
         facts = {
             "id": session_id,
             "parent_id": parent_id,
-            # The parent's own parent: it says whether the parent is a
-            # session or another subagent.
             "parent_parent_id": parents.get(str(parent_id)) if parent_id else None,
             "directory": session.get("cwd"),
             "title": session.get("title"),
             "agent": session.get("agent"),
             "model": session.get("model"),
         }
-        event = _session_event(
-            facts,
-            type="spawned",
-            status=AgentStatus.WORKING if working else AgentStatus.IDLE,
-            detail=session.get("cwd"),
-            label=session.get("title"),
-            extra={"tokens_total": session.get("tokens_total")},
-        )
+        if busy and (state is None or state.last_event_at < _touched_at(session)):
+            event = _session_event(
+                facts,
+                type="spawned",
+                status=AgentStatus.WORKING,
+                detail=session.get("cwd"),
+            )
+        elif state is not None and _is_over(session, state, now):
+            outcome = session.get("outcome")
+            event = _session_event(
+                facts,
+                type="finished",
+                status=AgentStatus.FINISHED,
+                detail=str(outcome) if outcome and outcome != "succeeded" else None,
+            )
+        else:
+            event = _session_event(facts, type="facts", status=AgentStatus.IDLE)
         # The reconciliation is a fact about the disk, not about the hook.
-        event = replace(event, source="reconcile", ts=now)
+        event = replace(
+            event,
+            source="reconcile",
+            ts=now,
+            tokens_total=session.get("tokens_total") or None,
+        )
         changed.extend(registry.apply(event))
 
     return changed

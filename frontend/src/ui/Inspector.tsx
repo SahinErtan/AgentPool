@@ -5,15 +5,16 @@ import { useStore } from '../state/useStore';
 import { cutAtWord, plainText } from '../scene/text';
 import { agentNames, projectOf } from '../scene/names';
 import { harnessName, prettyModel, prettyTokens, prettyTurn } from '../scene/model';
+import { useTick } from './useTick';
 
 function formatTime(seconds: number | null): string {
   if (!seconds) return '—';
   return new Date(seconds * 1000).toLocaleTimeString();
 }
 
-function formatDuration(from: number | null, to: number | null): string {
+function formatDuration(from: number | null, to: number | null, nowMs: number): string {
   if (!from) return '—';
-  const end = to ?? Date.now() / 1000;
+  const end = to ?? nowMs / 1000;
   const seconds = Math.max(0, Math.round(end - from));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -49,6 +50,16 @@ function Row({ label, value, title }: { label: string; value: string; title?: st
       <span className="inspector__value">{value}</span>
     </div>
   );
+}
+
+/**
+ * How long the agent has worked. The row has a clock of its own: a long build
+ * sends nothing while it runs, and the panel is only drawn again when
+ * something about the agent changes.
+ */
+function DurationRow({ from, to }: { from: number | null; to: number | null }) {
+  const now = useTick(1000);
+  return <Row label="Duration" value={formatDuration(from, to, now)} />;
 }
 
 /**
@@ -190,7 +201,7 @@ export function Inspector() {
         <Row label="From → to" value={`${props.from ?? '—'} → ${props.to ?? '—'}`} />
         <Row label="Started" value={formatTime(agent.started_at)} />
         <Row label="Finished" value={formatTime(agent.finished_at)} />
-        <Row label="Duration" value={formatDuration(agent.started_at, agent.finished_at)} />
+        <DurationRow from={agent.started_at} to={agent.finished_at} />
         <Row label="Tool use" value={agent.tool_use_id ?? '—'} />
         <Row label="Created" value={formatTime(agent.created_at)} />
         <Row label="Last event" value={formatTime(agent.last_event_at)} />

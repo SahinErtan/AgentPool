@@ -17,6 +17,7 @@ from .api.state import create_metrics_router, create_state_router
 from .api.ws import WsHub, create_ws_router
 from .bridge.broker import Broker
 from .bridge import opencode as opencode_bridge
+from .bridge.homes import ClaudeHomes
 from .bridge.reconcile import gone_agents, mark_gone, reconcile
 from .bridge.registry import AgentRegistry
 from .config import Settings
@@ -80,21 +81,21 @@ def _scene_exit_hook(scene):
     return hook
 
 
-async def prune_gone(registry, settings) -> list:
+async def prune_gone(registry, homes) -> list:
     """The agents no source knows about any more.
 
     They walk out of the gate with everybody else.
 
-    Only Claude Code is asked: the agents of OpenCode are ended by the
-    sweeper, because OpenCode has no "the session is closed" event and
-    the disk of a session that is still open does not say it is over. The
-    reader of OpenCode brings back what it can see, and the sweeper
-    decides when a quiet session has had enough.
+    Only Claude Code is asked. An OpenCode agent that is missing from the
+    database is not gone: it may come from a server with a database of its
+    own, in a container for instance. Its end is heard on the bus, or read
+    from its row by the reader of OpenCode.
     """
-    return mark_gone(registry, gone_agents(registry, settings.claude_dir))
+    gone = await asyncio.to_thread(gone_agents, registry, homes.all())
+    return mark_gone(registry, gone)
 
 
-async def reconcile_all(registry, settings) -> list:
+async def reconcile_all(registry, settings, homes) -> list:
     """Read every source and merge what it knows into the registry.
 
     The two sources are read one after the other and merged into the
@@ -102,7 +103,7 @@ async def reconcile_all(registry, settings) -> list:
     an agent of one tool is never taken away by the reader of the other.
     """
     changed = []
-    changed.extend(await asyncio.to_thread(reconcile, registry, settings.claude_dir))
+    changed.extend(await asyncio.to_thread(reconcile, registry, homes.all()))
 
     sessions = await asyncio.to_thread(
         opencode_bridge.read_all_sessions, settings.opencode_db
@@ -111,7 +112,9 @@ async def reconcile_all(registry, settings) -> list:
         changed.extend(
             await asyncio.to_thread(opencode_bridge.reconcile, registry, sessions)
         )
-    changed.extend(await prune_gone(registry, settings))
+    # This one needs no disk: a job is known to be over by its silence.
+    changed.extend(opencode_bridge.end_silent_jobs(registry))
+    changed.extend(await prune_gone(registry, homes))
     return changed
 
 
@@ -165,6 +168,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         session_ttl_s=settings.session_ttl_s,
         exit_grace_s=settings.exit_grace_s,
     )
+    homes = ClaudeHomes(
+        (settings.claude_dir, *settings.more_claude_dirs),
+        memory=settings.state_dir / "claude-homes.json",
+    )
     broker = Broker()
     scene = build_scene(settings.scene)
     journal = Journal(
@@ -205,7 +212,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 journal.prune()
                 # The disk is read in a thread: a transcript is big, and
                 # the event loop must not wait for it.
-                changed = await reconcile_all(registry, settings)
+                changed = await reconcile_all(registry, settings, homes)
                 if not changed:
                     continue
                 # The scene has to hear about every change: a finished
@@ -239,7 +246,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         registry.set_exit_hook(_scene_exit_hook(scene))
 
         try:
-            recovered = await reconcile_all(registry, settings)
+            recovered = await reconcile_all(registry, settings, homes)
             if recovered:
                 log.info("recovered %s agents from disk", len(recovered))
         except Exception as error:
@@ -271,7 +278,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         # of the gate with everybody else. The journal replay above may
         # have brought some of them back, so the check is done again.
         try:
-            await prune_gone(registry, settings)
+            await prune_gone(registry, homes)
         except Exception as error:
             counters.fail_background(f"the gone agents could not be marked: {error}")
             log.exception("the gone agents could not be marked")
@@ -305,7 +312,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     app.state.hub = hub
 
     app.include_router(
-        create_ingest_router(registry, broker, scene, journal, counters, settings)
+        create_ingest_router(registry, broker, scene, journal, counters, settings, homes)
     )
     app.include_router(create_state_router(registry, scene, started_at, journal, settings.token))
     app.include_router(create_ws_router(hub, settings.token))

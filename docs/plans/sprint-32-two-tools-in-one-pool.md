@@ -449,3 +449,20 @@ code wins and the difference is written here.
     The names were read out of the server binary: `question.asked` is
     not one of them in this version, and a name the server does not know
     is ignored with a warning.
+15. **The live run was made at last, against OpenCode 2.7.0, and most of what
+    came over the bus had never arrived.** (2026-12-31; it corrects 7, 9, 11
+    and 14.) The payload of an event is in `data` and not in `properties`, so
+    the plugin found no session id and dropped every event: in a week of
+    journal there was not one end of a turn. `session.idle` and
+    `session.status` are known to the server and never sent; the end of a turn
+    is `session.execution.succeeded`, `.failed` or `.interrupted`. The tests
+    were green because their events were made up. They are captured now.
+16. **A subagent was drawn twice.** Its tool calls did not say whose child it
+    was, so it was a session to the plugin and a subagent to the database. The
+    plugin asks `ctx.session.get` now.
+17. **The reader ends a turn that ended unheard**, and brings in only the
+    sessions that work. See `docs/lifecycle.md`.
+18. **The background jobs are shown**, from `experimental.job.updated`, and the
+    plugin sends a sign of life for each of them. See `docs/lifecycle.md`.
+19. **The `/agentpool` command goes with `make plugin-opencode`.** OpenCode
+    reads the same command files, from `~/.config/opencode/commands/`.

@@ -565,3 +565,38 @@ def test_a_swimmer_keeps_its_lane_when_its_session_is_told_about_again() -> None
     asyncio.run(scene.on_agent_spawned(registry.get("oc:session:ses_2")))
 
     assert scene.presentation(state) == first
+
+
+def test_a_session_that_turned_back_at_the_gate_is_placed_again() -> None:
+    """The scene forgot it when it left. A prompt has to place it again, or
+    it swims in a lane the scene does not know it holds."""
+    from agentpool.api.ingest import _dispatch
+    from agentpool.bridge.broker import Broker
+
+    async def scenario() -> None:
+        registry = AgentRegistry()
+        scene = PoolScene()
+
+        async def deliver(type: str, status: AgentStatus) -> None:
+            event = AgentEvent.new(
+                type=type,
+                agent_id="session:s1",
+                kind=AgentKind.SESSION,
+                session_id="s1",
+                parent_id=None,
+                status=status,
+            )
+            await _dispatch(registry, Broker(), scene, event, registry.apply(event))
+
+        await deliver("started", AgentStatus.WORKING)
+        assert scene.knows("session:s1")
+        await deliver("removed", AgentStatus.REMOVED)
+        assert not scene.knows("session:s1")
+
+        await deliver("started", AgentStatus.WORKING)
+        assert scene.knows("session:s1")
+        shown = scene.presentation(registry.get("session:s1"))
+        assert shown["mode"] == "swim"
+        assert shown["props"]["lane"] is not None
+
+    asyncio.run(scenario())
