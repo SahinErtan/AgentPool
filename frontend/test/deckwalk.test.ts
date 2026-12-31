@@ -78,6 +78,10 @@ function measureDeck(n: number, seconds: number, warmup = 60): Deck {
         [...bodies.values()].some(
           (o) => o !== self && o.inWater && o.swim !== null && Math.hypot(o.swim.x - x, o.swim.z - z) < r,
         ),
+      waterHeld: (x, z, r) =>
+        [...bodies.values()].some(
+          (o) => o !== self && o.inWater && o.swim?.holding === true && Math.hypot(o.swim.x - x, o.swim.z - z) < r,
+        ),
     };
   };
   const ctx: FlowContext = {

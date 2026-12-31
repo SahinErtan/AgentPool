@@ -50,6 +50,7 @@ const FREE: EntryBusy = {
   board: false,
   block: () => false,
   waterNear: () => false,
+  waterHeld: () => false,
 };
 
 const BUSY: EntryBusy = {
@@ -57,6 +58,7 @@ const BUSY: EntryBusy = {
   board: true,
   block: () => true,
   waterNear: () => true,
+  waterHeld: () => false,
 };
 
 const DT = 1 / 30;
@@ -87,6 +89,8 @@ function contextFor(bodies: Body[], free = false): FlowContext {
           block: (lane) => bodies.some((o) => o !== self && o.entry?.kind === 'block' && o.lane === lane),
           waterNear: (x, z, r) =>
             bodies.some((o) => o !== self && o.inWater && o.swim !== null && Math.hypot(o.swim.x - x, o.swim.z - z) < r),
+          waterHeld: (x, z, r) =>
+            bodies.some((o) => o !== self && o.inWater && o.swim?.holding === true && Math.hypot(o.swim.x - x, o.swim.z - z) < r),
         };
       },
     },
@@ -368,6 +372,51 @@ test('two bodies sent to the slide ride one after the other, never together', ()
   }
   assert.equal(together, false, 'two were on the slide at once');
   assert.ok(a.inWater && b.inWater, 'both got into the water');
+});
+
+/**
+ * One swimmer in a lane, and a second body that is sent in by that way.
+ *
+ * Returns how long the second one stood still on the deck, and whether it got
+ * into the water at all.
+ */
+function behindASwimmer(kind: EntryKind, lane: number, needsYou: boolean): { stood: number; inWater: boolean } {
+  const world = buildWorld(null);
+  const first = diverAt(world, 'first', lane, 'ladder');
+  first.needsYou = needsYou;
+  const bodies = [first];
+  const ctx = contextFor(bodies);
+  // Long enough to get in, and to reach the wall and stop there.
+  for (let t = 0; t < 60; t += DT) stepBody(first, world, DT, bodies, ctx);
+  const second = diverAt(world, 'second', (lane + 1) % world.lanes.length, kind);
+  bodies.push(second);
+  let stood = 0;
+  for (let t = 0; t < 120 && !second.inWater; t += DT) {
+    for (const body of bodies) stepBody(body, world, DT, bodies, ctx);
+    if (second.entry?.phase === 'wait') stood += DT;
+  }
+  return { stood, inWater: second.inWater };
+}
+
+test('nobody waits for water that a swimmer holds until the person answers it', () => {
+  // The chute ends at the wall of the last lane, and the board over the middle
+  // ones: a swimmer that waits for the person stops right there and stays. The
+  // next one used to stand at the foot of the slide for 50 seconds.
+  for (const [kind, lane] of [['slide', 3], ['board', 1]] as const) {
+    const { stood, inWater } = behindASwimmer(kind, lane, true);
+    assert.ok(inWater, `${kind}: the second one never got in`);
+    assert.ok(stood < 1, `${kind}: it stood still for ${stood.toFixed(1)} s`);
+  }
+});
+
+test('water that is only busy for a moment is still waited for', () => {
+  const world = buildWorld(null);
+  const body = diverAt(world, 'patient', 1, 'slide');
+  const passing: EntryBusy = { ...FREE, waterNear: () => true };
+  const ctx: FlowContext = { ...contextFor([body]), entries: { reducedMotion: false, busy: () => passing } };
+  for (let t = 0; t < 120 && body.entry?.phase !== 'wait'; t += DT) stepBody(body, world, DT, [], ctx);
+  for (let t = 0; t < 10; t += DT) stepBody(body, world, DT, [], ctx);
+  assert.equal(body.entry?.phase, 'wait');
 });
 
 // --- aborts -----------------------------------------------------------------

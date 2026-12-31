@@ -906,6 +906,8 @@ function entryContext(bodies: Body[]): FlowContext {
           block: (lane: number) => bodies.some((o) => o !== self && o.entry?.kind === 'block' && o.lane === lane),
           waterNear: (x: number, z: number, r: number) =>
             bodies.some((o) => o !== self && o.inWater && o.swim !== null && Math.hypot(o.swim.x - x, o.swim.z - z) < r),
+          waterHeld: (x: number, z: number, r: number) =>
+            bodies.some((o) => o !== self && o.inWater && o.swim?.holding === true && Math.hypot(o.swim.x - x, o.swim.z - z) < r),
         };
       },
     },
@@ -1016,6 +1018,44 @@ test('the ball court is on the deck, clear of the equipment, and off the way to 
       }
     }
   }
+});
+
+test('everybody in the queue of the kiosk is served, the first in line first', () => {
+  const world = buildWorld({ lanes: 4, loungers: 8, waiting: 6 });
+  // The ids are in the opposite order of the queue: the place in it counts, not the name.
+  const ids = ['q-c', 'q-b', 'q-a'];
+  const bodies = ids.map((id, i) => {
+    const body = createBody(id, 1.6, 0.5, 1, loungerApproach(world.loungers[i]));
+    applyPresentation(body, present('lounge', { lounger: i }), world, () => null, () => 0);
+    settle(body, world);
+    body.nextErrandAt = Infinity;
+    return body;
+  });
+  const book: SlotBook = { taken: new Map() };
+  const clock = { now: 0 };
+  const ctx = errandsContext(bodies, book, clock);
+  const dt = 1 / 30;
+  const served: string[] = [];
+  let tick = 0;
+  for (let t = 0; t < 120; t += dt) {
+    clock.now = t;
+    if (t >= tick) {
+      // One a second is sent to the kiosk, so the later two find it taken.
+      const force = tick < ids.length ? { id: ids[tick], kind: 'kiosk' as const } : null;
+      tickErrands(bodies, world, book, t, false, false, force);
+      tick += 1;
+    }
+    const walkers: Walker[] = bodies
+      .filter((b) => b.seat === null)
+      .map((b) => ({ id: b.id, x: b.x, z: b.z, moving: b.path.length > 0 }));
+    for (const body of bodies) {
+      stepBody(body, world, dt, walkers, ctx, () => false);
+      if (body.errand?.phase === 'using' && !served.includes(body.id)) served.push(body.id);
+    }
+  }
+  assert.deepEqual(served, ids);
+  for (const body of bodies) assert.equal(body.errand, null, `${body.id} still waits at the kiosk`);
+  assert.equal(book.taken.size, 0, 'a place is still held');
 });
 
 test('an idle agent goes on errands, comes back to its lounger, and never steps into the equipment, for 300 seconds', () => {

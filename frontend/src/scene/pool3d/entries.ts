@@ -47,6 +47,11 @@ export interface EntryBusy {
   block(lane: number): boolean;
   /** A swimmer is within this radius of the point, in the water. */
   waterNear(x: number, z: number, radius: number): boolean;
+  /**
+   * The same, for a swimmer that holds still there. The one that swims by is
+   * gone in a moment; this one stays until the person answers it.
+   */
+  waterHeld(x: number, z: number, radius: number): boolean;
 }
 
 /** The weights of the choice. A kind that is not allowed counts as 0. */
@@ -126,6 +131,37 @@ export function entrySplash(world: World, kind: EntryKind, lane: number, at: Vec
   }
 }
 
+/**
+ * The water that must be clear before a body goes in, or null when the entry
+ * needs none. For the block it is the water right in front of it, and not the
+ * place the dive ends at.
+ */
+export function entryWater(kind: EntryKind, body: Pick<Body, 'lane' | 'x'>, world: World): Vec2 | null {
+  const e = world.equipment;
+  switch (kind) {
+    case 'ladder':
+      return null;
+    case 'block': {
+      const lane = world.lanes[body.lane];
+      return lane ? { x: world.pool.minX + BLOCK_FRONT, z: lane.z } : null;
+    }
+    case 'board':
+      return e.board.splash;
+    case 'slide':
+      return e.slide.splash;
+    case 'cannonball': {
+      const at = copingPoint(world, body.lane, body.x);
+      return at ? entrySplash(world, 'cannonball', body.lane, at) : null;
+    }
+  }
+}
+
+/** Whether somebody holds still in the water of this entry, so that waiting for it is no use. */
+export function entryHeld(kind: EntryKind, body: Pick<Body, 'lane' | 'x'>, world: World, busy: EntryBusy): boolean {
+  const water = entryWater(kind, body, world);
+  return water !== null && busy.waterHeld(water.x, water.z, ENTRY_CLEAR_M);
+}
+
 /** The way a swimmer swims after it has entered: away from the nearer end. */
 export function swimDirAfter(world: World, splash: Vec2): 1 | -1 {
   return splash.x > (world.pool.minX + world.pool.maxX) / 2 ? -1 : 1;
@@ -162,30 +198,31 @@ export function approachReachable(world: World, approach: Vec2): boolean {
 export function entryOpen(kind: EntryKind, body: Pick<Body, 'lane' | 'x'>, world: World, busy: EntryBusy): boolean {
   const e = world.equipment;
   const lanes = world.lanes.length;
+  const water = entryWater(kind, body, world);
+  const wet = water !== null && busy.waterNear(water.x, water.z, ENTRY_CLEAR_M);
   switch (kind) {
     case 'ladder':
       return true;
     case 'block': {
       const lane = world.lanes[body.lane];
       if (!lane || busy.block(body.lane)) return false;
-      if (busy.waterNear(world.pool.minX + BLOCK_FRONT, lane.z, ENTRY_CLEAR_M)) return false;
+      if (wet) return false;
       return approachReachable(world, blockApproach(world, body.lane));
     }
     case 'board':
       if (busy.board) return false;
-      if (busy.waterNear(e.board.splash.x, e.board.splash.z, ENTRY_CLEAR_M)) return false;
+      if (wet) return false;
       return approachReachable(world, { x: e.board.base.x, z: e.board.base.z });
     case 'slide':
       if (busy.slide) return false;
-      if (busy.waterNear(e.slide.splash.x, e.slide.splash.z, ENTRY_CLEAR_M)) return false;
+      if (wet) return false;
       return approachReachable(world, { x: e.slide.stairsFoot.x, z: e.slide.stairsFoot.z });
     case 'cannonball': {
       // Only the swimmers of the two outside lanes can jump from the walls.
       if (body.lane !== 0 && body.lane !== lanes - 1) return false;
       const at = copingPoint(world, body.lane, body.x);
       if (!at) return false;
-      const splash = entrySplash(world, 'cannonball', body.lane, at);
-      if (busy.waterNear(splash.x, splash.z, ENTRY_CLEAR_M)) return false;
+      if (wet) return false;
       return approachReachable(world, at);
     }
   }

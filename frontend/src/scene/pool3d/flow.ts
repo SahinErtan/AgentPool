@@ -21,6 +21,7 @@ import {
   chooseEntry,
   entryApproach,
   entryForMotion,
+  entryHeld,
   entryOpen,
   entrySplash,
   pointAt,
@@ -2108,7 +2109,8 @@ function stepWait(body: Body, world: World, dt: number, e: EntryState, ctx: Flow
     nextPhase(e, firstPhase(e.kind, busy?.slide === true));
     return;
   }
-  if (e.t >= ENTRY_WAIT_MAX) {
+  // The water that somebody holds does not clear by waiting.
+  if (e.t >= ENTRY_WAIT_MAX || entryHeld(e.kind, body, world, busy)) {
     clearEntry(body);
     takeLadder(body);
   }
@@ -2168,11 +2170,13 @@ function stepSlide(body: Body, world: World, dt: number, e: EntryState, ctx: Flo
       setAt(body, spot.x, 0, spot.z);
       body.state = 'resting';
       e.t += dt;
-      // The chute must be free, and the water at the end of it clear (the
-      // rider gives up and takes the ladder after a long wait).
+      // The chute must be free, and the water at the end of it clear. The
+      // rider gives up and takes the ladder after a long wait, and at once
+      // when somebody holds still down there: a swimmer that waits for the
+      // person stops at the wall, right where the chute ends.
       if (!busy || (!busy.slide && !busy.waterNear(slide.splash.x, slide.splash.z, ENTRY_CLEAR_M))) {
         nextPhase(e, 'stairs');
-      } else if (e.t >= ENTRY_WAIT_MAX * 2) {
+      } else if (e.t >= ENTRY_WAIT_MAX * 2 || entryHeld('slide', body, world, busy)) {
         clearEntry(body);
         takeLadder(body);
       }

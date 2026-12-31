@@ -470,3 +470,7 @@ code wins and the difference is written here.
     from its end (`docs/next.md`, 39) and the transcripts line by line. A
     session that has to start the pool waits for it: that was about 15
     seconds on the live machine, and is about 3 now.
+21. **The queues of the kiosk and the shower move on.** Not part of this
+    sprint, found while watching the live pool: only the bodies on a lounger
+    were asked, and one that queues has left its lounger. It stood at the
+    kiosk until its agent had work again.

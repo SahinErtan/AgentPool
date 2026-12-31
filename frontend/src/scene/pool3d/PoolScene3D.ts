@@ -1571,6 +1571,15 @@ export class PoolScene3D implements PoolSceneLike {
       if (other.entry.kind === 'slide' && other.entry.phase !== 'wait') slide = true;
       if (other.entry.kind === 'board') board = true;
     }
+    const inWater = (x: number, z: number, radius: number, holding: boolean) => {
+      for (const c of this.characters.values()) {
+        const o = c.body;
+        if (o === self || !o.inWater || o.swim === null) continue;
+        if (holding && !o.swim.holding) continue;
+        if (Math.hypot(o.swim.x - x, o.swim.z - z) < radius) return true;
+      }
+      return false;
+    };
     return {
       slide,
       board,
@@ -1581,14 +1590,8 @@ export class PoolScene3D implements PoolSceneLike {
         }
         return false;
       },
-      waterNear: (x: number, z: number, radius: number) => {
-        for (const c of this.characters.values()) {
-          const o = c.body;
-          if (o === self || !o.inWater || o.swim === null) continue;
-          if (Math.hypot(o.swim.x - x, o.swim.z - z) < radius) return true;
-        }
-        return false;
-      },
+      waterNear: (x: number, z: number, radius: number) => inWater(x, z, radius, false),
+      waterHeld: (x: number, z: number, radius: number) => inWater(x, z, radius, true),
     };
   }
 

@@ -588,16 +588,31 @@ export function forceErrand(
   return commit(option, book, useFor(self, kind));
 }
 
+/** The places of a kind that has a queue, the one in use first; null for the others. */
+function chainOf(kind: ErrandKind): readonly string[] | null {
+  return kind === 'shower' ? SHOWER_SLOTS : kind === 'kiosk' ? KIOSK_SLOTS : null;
+}
+
+/** How many places are in front of a queued errand. */
+function placeInQueue(e: ErrandState | null): number {
+  return e === null ? 0 : (chainOf(e.kind)?.indexOf(e.slot) ?? 0);
+}
+
 /**
  * Move the queued errands up the queue, when the place in front of them has
  * come free. A body in the queue that is first in line walks to the place.
+ * The front of a queue goes first, so nobody is overtaken from behind.
  */
-export function promoteQueued(candidates: readonly ErrandCandidate[], world: World, book: SlotBook): void {
-  for (const c of [...candidates].sort(byId)) {
+export function promoteQueued(
+  bodies: readonly Pick<ErrandCandidate, 'id' | 'errand'>[],
+  world: World,
+  book: SlotBook,
+): void {
+  const queued = bodies.filter((c) => c.errand?.phase === 'queued');
+  for (const c of queued.sort((a, b) => placeInQueue(a.errand) - placeInQueue(b.errand) || byId(a, b))) {
     const e = c.errand;
-    if (!e || e.phase !== 'queued') continue;
-    const chain = e.kind === 'shower' ? SHOWER_SLOTS : e.kind === 'kiosk' ? KIOSK_SLOTS : null;
-    if (!chain) continue;
+    const chain = e === null ? null : chainOf(e.kind);
+    if (e === null || chain === null) continue;
     const here = chain.indexOf(e.slot);
     for (let k = 0; k < here; k += 1) {
       if (!free(book, chain[k])) continue;
@@ -667,9 +682,10 @@ export function tickErrands(
       errandsDone: b.errandsDone,
     });
   }
-  // The candidates share their errand objects with the bodies, so a queue
-  // that moves on is the body's own state at once.
-  promoteQueued(candidates, world, book);
+  // A body in a queue has left its lounger, so it is not one of the
+  // candidates. The queue is moved on for all the bodies, or the ones that
+  // wait would wait for ever.
+  promoteQueued(bodies, world, book);
   const starts = planErrands(candidates, world, book, now, raining, night);
   if (force) {
     const forced = forceErrand(force.kind, force.id, candidates, world, book, night);
