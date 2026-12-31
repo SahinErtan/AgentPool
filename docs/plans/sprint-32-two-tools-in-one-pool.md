@@ -466,3 +466,7 @@ code wins and the difference is written here.
     plugin sends a sign of life for each of them. See `docs/lifecycle.md`.
 19. **The `/agentpool` command goes with `make plugin-opencode`.** OpenCode
     reads the same command files, from `~/.config/opencode/commands/`.
+20. **A start of the backend no longer reads everything.** The journal is read
+    from its end (`docs/next.md`, 39) and the transcripts line by line. A
+    session that has to start the pool waits for it: that was about 15
+    seconds on the live machine, and is about 3 now.

@@ -295,3 +295,135 @@ def test_a_replay_keeps_the_model_and_the_effort(tmp_path: Path) -> None:
     session = registry.get("session:s1")
     assert session.model == "claude-opus-5-5"
     assert session.effort == "medium"
+
+
+def _spawned(agent_id: str, ts: float, **more):
+    from agentpool.bridge.events import AgentEvent, AgentKind, AgentStatus
+
+    return AgentEvent.new(
+        type="spawned",
+        agent_id=agent_id,
+        kind=AgentKind.SUBAGENT,
+        session_id="s1",
+        parent_id="session:s1",
+        status=AgentStatus.WORKING,
+        source="hook",
+        ts=ts,
+        **more,
+    )
+
+
+def _write_day(folder: Path, day: str, events) -> Path:
+    """A journal file of a day of its own, written the way append() does."""
+    journal = Journal(folder)
+    file = folder / f"events-{day}.jsonl"
+    journal._file_for = lambda when: file  # type: ignore[method-assign]
+    for event in events:
+        journal.append(event)
+    return file
+
+
+def _replay(journal: Journal, since):
+    import asyncio
+
+    from agentpool.bridge.registry import AgentRegistry
+
+    registry = AgentRegistry()
+    asyncio.run(journal.replay_into(registry, since=since))
+    return registry
+
+
+def test_the_replay_reads_no_further_back_than_its_window(tmp_path: Path, monkeypatch) -> None:
+    """The boot read a week of journal, 11 seconds and 5 GB, for 15 minutes of it."""
+    from agentpool.store import journal as module
+
+    monkeypatch.setattr(module, "BLOCK_BYTES", 4096)
+    now = 1_800_000_000.0
+    _write_day(tmp_path, "2027-01-13", [_spawned("sub:week", now - 90_000)])
+    today = _write_day(
+        tmp_path,
+        "2027-01-15",
+        [_spawned(f"sub:old{n}", now - 40_000 + n) for n in range(2000)]
+        + [_spawned("sub:new", now - 60)],
+    )
+
+    opened, read = [], []
+    real_open = Path.open
+
+    def watched(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        opened.append(self.name)
+        real_read = handle.read
+
+        class Watched:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                handle.close()
+
+            seek = staticmethod(handle.seek)
+
+            @staticmethod
+            def read(size):
+                read.append(size)
+                return real_read(size)
+
+        return Watched()
+
+    monkeypatch.setattr(Path, "open", watched)
+    registry = _replay(Journal(tmp_path), since=now - 900)
+
+    assert [state.id for state in registry.snapshot()] == ["sub:new"]
+    assert opened == [today.name], "a day outside the window was opened"
+    assert sum(read) <= 2 * 4096 < today.stat().st_size, "the whole day was read"
+
+
+def test_the_window_reaches_over_midnight(tmp_path: Path) -> None:
+    now = 1_800_000_000.0
+    _write_day(
+        tmp_path,
+        "2027-01-14",
+        [_spawned("sub:noon", now - 40_000), _spawned("sub:late", now - 600)],
+    )
+    _write_day(tmp_path, "2027-01-15", [_spawned("sub:early", now - 60)])
+
+    registry = _replay(Journal(tmp_path), since=now - 900)
+
+    assert {state.id for state in registry.snapshot()} == {"sub:late", "sub:early"}
+
+
+def test_a_line_out_of_the_ordinary_does_not_end_the_replay(tmp_path: Path) -> None:
+    """Neither a line without a time, nor half a line, nor a clock set back."""
+    now = 1_800_000_000.0
+    file = _write_day(tmp_path, "2027-01-15", [_spawned("sub:first", now - 800)])
+    with file.open("a", encoding="utf-8") as handle:
+        handle.write('{"type": "note"}\n{"ts": "soon"}\n[1]\n\n{"agent_id": "sub:ha\n')
+    _write_day(
+        tmp_path,
+        "2027-01-15",
+        [_spawned("sub:clock", now - 930), _spawned("sub:last", now - 60)],
+    )
+
+    registry = _replay(Journal(tmp_path), since=now - 900)
+
+    assert {state.id for state in registry.snapshot()} == {"sub:first", "sub:last"}
+
+
+def test_the_lines_come_back_whole_whatever_the_block(tmp_path: Path, monkeypatch) -> None:
+    """A line may be longer than a block, and a letter may lie across two."""
+    from agentpool.store import journal as module
+
+    now = 1_800_000_000.0
+    # U+2028 ends a line for str.splitlines() but not for JSON.
+    texts = ["ş" * 50, "yüzücü\u2028havuz", "", "x" * 7, "ğ\nü"]
+    _write_day(
+        tmp_path,
+        "2027-01-15",
+        [_spawned(f"sub:{n}", now + n, detail=text) for n, text in enumerate(texts)],
+    )
+
+    for size in (1, 2, 3, 7, 64, 1 << 20):
+        monkeypatch.setattr(module, "BLOCK_BYTES", size)
+        found = Journal(tmp_path).recent()
+        assert [record["detail"] for record in reversed(found)] == texts, f"blocks of {size}"

@@ -461,6 +461,12 @@ nothing ever finishes them.
 journal stays where it belongs: `/api/history`, which the Activity panel
 reads. The registry is for now, not for the archive.
 
+The files are read from their end, and the reading stops at the first event
+that is older than the window. Before that a boot read the whole week to
+replay a quarter of an hour of it: 11 seconds and 5 GB with 1.5 GB of
+journal. The stop is safe because the journal is written in the order of the
+clock; of 86,000 lines on the live machine none was a second out of place.
+
 ### 40. An agent whose source is gone stays in the pool — done
 
 The reconciler merges what the disk has into the registry, and it never

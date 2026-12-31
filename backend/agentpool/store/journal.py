@@ -11,17 +11,59 @@ and the recent events are served through the API.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from ..bridge.events import AgentEvent, AgentKind, AgentStatus
 
 # The journal files are named after the day they belong to.
 FILE_PATTERN = re.compile(r"^events-(\d{4}-\d{2}-\d{2})\.jsonl$")
+
+# How much of a journal file is read at once, going back from its end.
+BLOCK_BYTES = 1 << 20
+
+# A journal is written in the order of the clock, so the replay may stop at
+# the first event that is older than its window. The clock itself can be set
+# back a little while the backend runs, so it reads on for this much longer.
+CLOCK_SLACK_S = 60.0
+
+
+def _lines_from_the_end(file: Path) -> Iterator[bytes]:
+    """The lines of a file, the last one first.
+
+    The file is read in blocks from its end, and only as far as the caller
+    asks for lines: a week of journal is more than a gigabyte, and the
+    readers want the last few minutes of it.
+    """
+    with file.open("rb") as handle:
+        position = handle.seek(0, os.SEEK_END)
+        # The line whose start has not been found yet, its last piece first.
+        pieces: List[bytes] = []
+        while position > 0:
+            size = min(BLOCK_BYTES, position)
+            position -= size
+            handle.seek(position)
+            first, *rest = handle.read(size).split(b"\n")
+            if rest:
+                pieces.append(rest.pop())
+                yield b"".join(reversed(pieces))
+                yield from reversed(rest)
+                pieces = []
+            pieces.append(first)
+        yield b"".join(reversed(pieces))
+
+
+def _when(record: Dict[str, Any]) -> Optional[float]:
+    """When a journal line was written, or None when it does not say."""
+    try:
+        return float(record.get("ts") or 0.0) or None
+    except (TypeError, ValueError):
+        return None
 
 
 def _encode(value: Any) -> Any:
@@ -160,33 +202,26 @@ class Journal:
             return []
         return sorted(files, reverse=True)
 
-    def _records(self, file: Path, newest_first: bool = False) -> List[Dict[str, Any]]:
-        """The events of one journal file.
+    def _records(self) -> Iterator[Dict[str, Any]]:
+        """The events of the journal, the newest one first.
 
         A line that is not a whole JSON object is skipped: a file whose
         last line was cut in half by a crash must not break the reading
-        of the lines before it.
+        of the lines before it. A file that cannot be read is skipped too.
         """
-        try:
-            text = file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return []
-
-        records: List[Dict[str, Any]] = []
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        for file in self._journal_files():
             try:
-                payload = json.loads(line)
-            except ValueError:
+                for line in _lines_from_the_end(file):
+                    if not line.strip():
+                        continue
+                    try:
+                        payload = json.loads(line.decode("utf-8"))
+                    except ValueError:
+                        continue
+                    if isinstance(payload, dict):
+                        yield payload
+            except OSError:
                 continue
-            if isinstance(payload, dict):
-                records.append(payload)
-
-        if newest_first:
-            records.reverse()
-        return records
 
     def recent(
         self, limit: int = 100, agent_id: Optional[str] = None
@@ -201,13 +236,12 @@ class Journal:
             return []
 
         out: List[Dict[str, Any]] = []
-        for file in self._journal_files():
-            for record in self._records(file, newest_first=True):
-                if agent_id is not None and record.get("agent_id") != agent_id:
-                    continue
-                out.append(record)
-                if len(out) >= limit:
-                    return out
+        for record in self._records():
+            if agent_id is not None and record.get("agent_id") != agent_id:
+                continue
+            out.append(record)
+            if len(out) >= limit:
+                break
         return out
 
     async def replay_into(self, registry, since: Optional[float] = None) -> int:
@@ -231,9 +265,7 @@ class Journal:
             return 0
 
         restored = set()
-        for record in self._records_chronological():
-            if since is not None and float(record.get("ts") or 0.0) < since:
-                continue
+        for record in self._records_since(since):
             event = _agent_event(record)
             if event is None:
                 continue
@@ -250,11 +282,26 @@ class Journal:
             restored.add(event.agent_id)
         return len(restored)
 
-    def _records_chronological(self) -> List[Dict[str, Any]]:
-        """Every event of the journal, oldest first."""
+    def _records_since(self, since: Optional[float]) -> List[Dict[str, Any]]:
+        """The events from ``since`` on, oldest first; all of them without it.
+
+        Measured on the live pool: reading the whole journal to replay a
+        quarter of an hour of it took 11 seconds and 5 GB of memory, and
+        the first session of the day waited for that.
+        """
         out: List[Dict[str, Any]] = []
-        for file in reversed(self._journal_files()):
-            out.extend(self._records(file))
+        for record in self._records():
+            if since is not None:
+                when = _when(record)
+                # A line without a time says nothing about the lines before it.
+                if when is None:
+                    continue
+                if when < since - CLOCK_SLACK_S:
+                    break
+                if when < since:
+                    continue
+            out.append(record)
+        out.reverse()
         return out
 
     def prune(self, now: Optional[float] = None) -> List[Path]:

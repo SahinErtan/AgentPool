@@ -135,48 +135,45 @@ class UsageReader:
 
     def _read_new(self, seen: _Seen, path: Path) -> None:
         """Read the bytes that are new since the last round."""
-        start = seen.offset
         try:
             with path.open("rb") as handle:
-                handle.seek(start)
-                data = handle.read()
+                handle.seek(seen.offset)
+                # Line by line: the transcript of a long session is hundreds
+                # of megabytes, and the first round reads all of it.
+                for line in handle:
+                    seen.offset += len(line)
+                    # A line is only whole when the last read ended on a line
+                    # boundary. Otherwise it is the tail of a line that was
+                    # read before, and it is dropped.
+                    whole = seen.at_line_start
+                    seen.at_line_start = line.endswith(b"\n")
+                    if whole and b'"model"' in line:
+                        self._count(seen, line)
         except OSError:
             return
-        seen.offset = start + len(data)
 
-        text = data.decode("utf-8", errors="replace")
-        lines = text.split("\n")
-        # The first line is only whole when the last read ended on a line
-        # boundary. Otherwise it is the tail of a line that was read
-        # before, and it is dropped.
-        if not seen.at_line_start and lines:
-            lines = lines[1:]
-        seen.at_line_start = text.endswith("\n")
-
-        for line in lines:
-            line = line.strip()
-            if not line or '"model"' not in line:
-                continue
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict) or entry.get("type") != "assistant":
-                continue
-            message = entry.get("message")
-            if not isinstance(message, dict):
-                continue
-            model = message.get("model")
-            if isinstance(model, str) and model:
-                seen.model = model
-                seen.turns += 1
-            usage = _usage_of(entry)
-            if usage is None:
-                continue
-            sent, produced, spent = _tokens(usage)
-            seen.tokens_in = sent
-            seen.tokens_out = produced
-            seen.total += spent
+    def _count(self, seen: _Seen, line: bytes) -> None:
+        """Add what one line of the transcript says to the counters."""
+        try:
+            entry = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            return
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            return
+        message = entry.get("message")
+        if not isinstance(message, dict):
+            return
+        model = message.get("model")
+        if isinstance(model, str) and model:
+            seen.model = model
+            seen.turns += 1
+        usage = _usage_of(entry)
+        if usage is None:
+            return
+        sent, produced, spent = _tokens(usage)
+        seen.tokens_in = sent
+        seen.tokens_out = produced
+        seen.total += spent
 
     def _trim(self) -> None:
         """Forget the transcripts of the agents that are long gone."""

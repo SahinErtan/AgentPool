@@ -122,3 +122,22 @@ def test_a_transcript_without_a_model_says_nothing(tmp_path: Path) -> None:
 
 def test_a_transcript_that_is_not_there_is_not_an_error(tmp_path: Path) -> None:
     assert UsageReader().read("session", tmp_path / "nothing.jsonl") is None
+
+
+def test_a_long_transcript_does_not_fill_the_memory(tmp_path: Path) -> None:
+    """At start every transcript is read from its beginning, and some are huge."""
+    import tracemalloc
+
+    path = tmp_path / "session.jsonl"
+    filler = {"type": "user", "message": {"content": "x" * 10_000}}
+    write_transcript(path, [filler] * 2_000 + [assistant("claude-opus-4-8", fresh=5)])
+
+    tracemalloc.start()
+    try:
+        usage = UsageReader().read("session", path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert usage is not None and usage.tokens_in == 5
+    assert peak < path.stat().st_size / 10, f"{peak} bytes for one transcript"
