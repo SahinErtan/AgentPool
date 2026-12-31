@@ -115,6 +115,30 @@ Key files: `backend/agentpool/bridge/` (normaliser, registry, reconciler, broker
   touch git, and it reports what it *saw* separately from what it *inferred*. It has caught bugs
   that no test did.
 
+## Before every push: no personal data
+
+The repository on GitHub is public, and what has been pushed cannot be taken back. No push goes
+out before this check, and a push that fails it does not go out.
+
+- **What must not be in it:** real folder paths, user and machine names, the names of other
+  projects or of an employer, session ids and titles, prompts and answers, e-mail addresses,
+  tokens and keys, `.env` files, and screenshots or recordings that show the live pool.
+- **Check every commit, not only the end state.** Read the whole of `git log -p origin/main..main`,
+  the removed lines and the commit messages too: a value that a later commit takes out is still
+  public in the earlier one.
+- **Compare with the real values on this machine**, not only with patterns: the session ids and
+  titles under `~/.claude` (and every other `CLAUDE_CONFIG_DIR`) and in OpenCode's database, and
+  the names of the project folders. No pattern finds a title or a project name. The comparison
+  stays local.
+- **Test data is made up from the start.** An event or a database row that was captured from a
+  real run gets invented values before it is written to a file: `/home/user/project`,
+  `ses_000000000001aaaaaaaaaaaaaa`, a title nobody has used.
+- **When something is found,** do not push. Say what it is and in which commit. Commits that are
+  not pushed yet are rewritten once the user agrees, after a local backup branch; history that is
+  already public is never rewritten unless the user asks for it.
+- **Push one branch by name** (`git push origin main:main`), never `--all` or `--mirror`: a local
+  backup branch still holds what was taken out.
+
 ## Docs
 
 `docs/architecture.md` (the seam, identity, the pose model, the tuning constants),
